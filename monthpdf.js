@@ -143,8 +143,8 @@ export function renderTimesheet(c, m, mk) {
   const tt = totals(mk, c, m.over); const n = tt.days.length;
   let y = 70;
   box(x, L, y, CW, 70, 2);
-  { const hd = String(T.header || c.client.name), ar = (hd.match(/[\u0600-\u06FF][\u0600-\u06FF\s]*/) || [''])[0].trim(), en = hd.replace(ar, '').trim();
-    if (ar && en) { t(x, en, W / 2 - 30, y + 46, { size: 28, bold: true, align: 'right', spacing: 4 }); t(x, ar, W / 2 + 30, y + 46, { size: 30, bold: true, align: 'left' }); }
+  { const hd = String(T.header || c.client.name), ar = (hd.match(/[\u0600-\u06FF][\u0600-\u06FF\s.]*/) || [''])[0].trim(), en = hd.replace(ar, '').trim();
+    if (ar && en) { t(x, en, W / 2 - 24, y + 46, { size: fit(x, en, CW / 2 - 60, 26, true), bold: true, align: 'right', spacing: 2 }); t(x, ar, W / 2 + 24, y + 46, { size: fit(x, ar, CW / 2 - 60, 30, true), bold: true, align: 'left' }); line(x, W / 2, y + 16, W / 2, y + 54, 1.2, '#999'); }
     else t(x, hd, W / 2, y + 46, { size: 28, bold: true, align: 'center', spacing: 4 }); }
   y += 70; box(x, L, y, CW, 40, 1.6); t(x, 'MONTHLY TIME SHEET', W / 2, y + 28, { size: 21, bold: true, align: 'center' });
   y += 40;

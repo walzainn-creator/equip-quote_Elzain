@@ -2,7 +2,7 @@
 import { renderDoc, canvasesToPdf } from './pdfgen.js';
 import { amountAr, amountEn } from './words.js';
 
-const VER = '2.3.0';
+const VER = '2.4.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -68,6 +68,11 @@ async function load() {
   for (const k of KEYS) { const v = await DB.get('kv', k); if (v !== undefined && v !== null) S[k] = v; }
   S.company = { ...DEF_COMPANY, ...S.company };
   const DM = defMonthly(); S.monthly = S.monthly ? { ...DM, ...S.monthly, co: { ...DM.co, ...S.monthly.co }, client: { ...DM.client, ...S.monthly.client }, ts: { ...DM.ts, ...S.monthly.ts } } : DM;
+  if ((S.monthly.mver || 0) < 2) { // تصحيح اسم الشركة العميلة كما في أوراقها الرسمية
+    if (S.monthly.client.name === 'Sohool Al Habiba Trading') S.monthly.client.name = DM.client.name;
+    if (S.monthly.ts.header === 'SOHOOL   سـهـول') S.monthly.ts.header = DM.ts.header;
+    S.monthly.mver = 2; save('monthly');
+  }
   for (const k of ['days', 'customers', 'imports', 'items', 'quotes', 'invoices']) if (!S[k]) S[k] = Array.isArray(fresh()[k]) ? [] : {};
 }
 function save(...keys) { return Promise.all(keys.map(k => DB.put('kv', k, S[k]))).catch(e => toast('تعذر الحفظ: ' + e.message)); }
@@ -1266,7 +1271,7 @@ function vSettings() {
     body = `<div class="card"><h3>💾 النسخ الاحتياطي</h3><div class="muted" style="margin-bottom:10px">جميع البيانات محفوظة على هذا الجهاز فقط. صدّر نسخة احتياطية بانتظام.</div>
       <div class="grid"><button class="btn p" data-act="bexp">⤓ تصدير نسخة احتياطية</button><label class="btn o">⤒ استعادة من نسخة<input type="file" accept=".json,application/json" id="bImp" class="hidden"></label>
       <button class="btn bad" data-act="wipe">حذف جميع البيانات</button></div></div>
-      <div class="card"><h3>ℹ️ حول التطبيق</h3><div class="muted">كوتيشن المعدات — الإصدار ${VER}<br>يعمل بدون إنترنت ويُثبت على الهاتف كتطبيق.</div>
+      <div class="card"><h3>ℹ️ حول التطبيق</h3><div class="muted">سهول الحبيبة للتجارة — الإصدار ${VER}<br>يعمل بدون إنترنت ويُثبت على الهاتف كتطبيق.</div>
       ${credit()}<div class="grid g2"><a class="btn o" href="https://wa.me/96894705916" target="_blank">💬 واتساب</a><a class="btn o" href="mailto:walzainn@gmail.com">✉ البريد</a></div>
       <div class="muted small" style="text-align:center;margin-top:8px">لطلب تصميم تطبيق: walzainn@gmail.com</div></div>`;
   }
@@ -1414,9 +1419,9 @@ function itemForm(it, after) {
 function defMonthly() {
   return {
     co: { nameAr: 'ربـوع حبـروت للمشاريـع', nameEn: 'RABOA HABROUT ENTERPRISES', cr: '1496130', tel: '99433526', gsm: '+968 99433526', pobox: '20', pc: '618', email: 'adam793w@gmail.com', beneficiary: 'RUBUA HABROUT', account: '', bankName: 'BANK MUSCAT', branch: 'ADAM', stamp: '', logo: '' },
-    client: { name: 'Sohool Al Habiba Trading', pobox: '1985', pc: '133', cr: '1042317', tel: '93333618', country: 'Sultanate of Oman' },
+    client: { name: 'Sohool Al Habiba Trading LLC', pobox: '1985', pc: '133', cr: '1042317', tel: '93333618', country: 'Sultanate of Oman' },
     po: 'SAH/HIRE/RHP/2604', item: 'SUPPLY OF JCB 4CX - WITH OPERATOR', reg: '651 YS', uom: 'Hours', rate: 4.3, vat: 0, vatShow: 5,
-    ts: { header: 'SOHOOL   سـهـول', name: '651 YS JCB', designation: 'HIRE JCB', site: 'QLM', company: 'HIRED', sup: '', job: '', civil: '', preparedBy: '', in: '6.30AM', out: '5.30PM', lunch: '1hour', friOut: '11.30AM', friLunch: '-', normal: 10, friday: 5, offDay: 5 },
+    ts: { header: 'SOHOOL AL HABIBA TRADING LLC   سهول الحبيبة للتجارة ش.م.م', name: '651 YS JCB', designation: 'HIRE JCB', site: 'QLM', company: 'HIRED', sup: '', job: '', civil: '', preparedBy: '', in: '6.30AM', out: '5.30PM', lunch: '1hour', friOut: '11.30AM', friLunch: '-', normal: 10, friday: 5, offDay: 5 },
     tsMode: 'auto', lastInv: 'RHE 47/48/2026',
     months: { '2026-10': { invNo: 'RHE 47/48/2026', invDate: '2026-10-31', over: {}, issued: true, hours: 285, amount: 1225.5, note: 'من ملف الشركة' } },
   };
@@ -1438,7 +1443,7 @@ function vMonthly() {
   const st = { P: '', A: 'غ', H: 'ع', SL: 'م', AL: 'إ', B: 'عطل' };
   const sameInv = m.fresh && m.invNo === c.lastInv && hist.some(([k]) => k !== mk);
   return `
-  <div class="mhero"><div class="sp"><div class="muted small">فاتورة الشهر · <span dir="ltr">${esc(c.ts.name || c.reg)}</span></div><b style="font-size:18px">${esc(c.client.name)}</b></div>
+  <div class="mhero"><div class="sp"><div class="muted small">فاتورة الشهر · <span dir="ltr">${esc(c.ts.name || c.reg)}</span></div><b style="font-size:16px;line-height:1.3" dir="ltr">${esc(c.client.name)}</b></div>
     <input type="month" id="mM" value="${mk}" style="width:auto;font-weight:800"></div>
   ${m.issued ? `<div class="banner ok small">✔ صدر ملف ${MPmod.monthName(mk)} ${mk.slice(0, 4)} — تقدر تعدّل وتصدره من جديد</div>` : ''}
   <div class="stats">
