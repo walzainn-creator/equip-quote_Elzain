@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1c2e">
+<meta name="description" content="تطبيق إعداد عروض الأسعار (كوتيشن) لشركات تجارة المعدات">
+<title>كوتيشن المعدات</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="كوتيشن المعدات">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<style>
+:root{
+  --bg:#f2f4f8; --card:#fff; --ink:#152033; --muted:#6a7486; --line:#e3e7ee;
+  --brand:#0f1c2e; --brand2:#163a5f; --gold:#c9a24a; --gold2:#f3dc8f;
+  --ok:#1f9d55; --okbg:#e8f6ee; --warn:#b97400; --warnbg:#fff5e0; --bad:#cf3b3b; --badbg:#fdecec;
+  --r:16px; --safe-b:env(safe-area-inset-bottom,0px); --safe-t:env(safe-area-inset-top,0px);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--ink);font-family:"Segoe UI",Tahoma,"Noto Sans Arabic","Noto Naskh Arabic",system-ui,-apple-system,Arial,sans-serif;font-size:15px;line-height:1.55}
+body{padding-bottom:calc(78px + var(--safe-b))}
+button,input,select,textarea{font:inherit;color:inherit}
+input,select,textarea{width:100%;border:1px solid var(--line);background:#fbfcfe;border-radius:11px;padding:10px 12px;outline:none;transition:border .15s,box-shadow .15s}
+input:focus,select:focus,textarea:focus{border-color:var(--brand2);box-shadow:0 0 0 3px #163a5f1f;background:#fff}
+textarea{min-height:64px;resize:vertical}
+label{display:block;font-size:12.5px;color:var(--muted);margin:0 2px 4px}
+.hidden{display:none!important}
+
+/* Splash */
+#splash{position:fixed;inset:0;z-index:100;background:radial-gradient(120% 80% at 50% 30%,#1b3a5c 0%,#0f1c2e 60%,#09121e 100%);display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;transition:opacity .6s,visibility .6s}
+#splash.out{opacity:0;visibility:hidden}
+#splash .sp-icon{width:104px;height:104px;border-radius:28px;box-shadow:0 18px 50px #0008;animation:pop .9s cubic-bezier(.2,1.4,.4,1) both}
+#splash h1{margin:22px 0 2px;font-size:26px;animation:up .8s .25s both}
+#splash p{margin:0;color:#c8d3e2;font-size:14px;animation:up .8s .4s both}
+#splash .sign{position:absolute;bottom:calc(38px + var(--safe-b));left:0;right:0;text-align:center}
+.goldtext{font-weight:800;letter-spacing:3px;font-size:14px;direction:ltr;display:inline-block;
+  background:linear-gradient(100deg,#8a6a1f 0%,#c9a24a 25%,#fff3c4 45%,#e6c065 55%,#8a6a1f 80%,#c9a24a 100%);
+  background-size:250% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:shine 2.6s linear infinite, up .9s .6s both}
+#splash .sign small{display:block;color:#8ea0b8;font-size:11px;letter-spacing:1px;margin-bottom:6px;animation:up .9s .5s both}
+@keyframes shine{to{background-position:-250% 0}}
+@keyframes pop{from{transform:scale(.4);opacity:0}to{transform:none;opacity:1}}
+@keyframes up{from{transform:translateY(14px);opacity:0}to{transform:none;opacity:1}}
+
+/* Top */
+header.top{position:sticky;top:0;z-index:20;background:var(--brand);color:#fff;padding:calc(10px + var(--safe-t)) 16px 12px;display:flex;align-items:center;gap:12px;box-shadow:0 2px 14px #0003}
+header.top img{width:34px;height:34px;border-radius:10px}
+header.top .t{flex:1;min-width:0}
+header.top .t b{display:block;font-size:16px}
+header.top .t span{font-size:12px;color:#b9c6d8}
+.chip{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:4px 10px;font-size:12px;background:#ffffff1a;color:#f3dc8f;border:1px solid #c9a24a55;white-space:nowrap}
+
+main{max-width:760px;margin:0 auto;padding:14px 14px 30px}
+.card{background:var(--card);border-radius:var(--r);padding:14px;margin-bottom:12px;box-shadow:0 1px 3px #0f1c2e0f,0 6px 18px #0f1c2e08;border:1px solid #eef1f5}
+.card h3{margin:0 0 10px;font-size:15.5px;display:flex;align-items:center;gap:8px}
+.card h3 .n{margin-inline-start:auto;font-weight:500;font-size:12px;color:var(--muted)}
+.grid{display:grid;gap:10px}
+.g2{grid-template-columns:1fr 1fr}
+.g3{grid-template-columns:1fr 1fr 1fr}
+@media (max-width:420px){.g3{grid-template-columns:1fr 1fr}}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.sp{flex:1}
+.muted{color:var(--muted);font-size:13px}
+.small{font-size:12px}
+.num{direction:ltr;unicode-bidi:isolate;font-variant-numeric:tabular-nums}
+
+.btn{border:0;border-radius:12px;padding:11px 16px;background:#e9edf3;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;transition:transform .08s,filter .15s}
+.btn:active{transform:scale(.97)}
+.btn.p{background:var(--brand2);color:#fff}
+.btn.g{background:linear-gradient(135deg,#d8b45c,#b8892f);color:#1b1405}
+.btn.ok{background:var(--ok);color:#fff}
+.btn.bad{background:var(--badbg);color:var(--bad)}
+.btn.o{background:transparent;border:1.5px solid var(--line)}
+.btn.sm{padding:7px 11px;font-size:13px;border-radius:10px}
+.btn.block{width:100%}
+.btn[disabled]{opacity:.45;pointer-events:none}
+
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.stat{background:var(--card);border-radius:14px;padding:12px;border:1px solid #eef1f5}
+.stat b{display:block;font-size:18px}
+.stat span{font-size:12px;color:var(--muted)}
+
+.banner{border-radius:12px;padding:10px 12px;font-size:13.5px;margin-bottom:10px;display:flex;gap:10px;align-items:center}
+.banner.warn{background:var(--warnbg);color:#7a4d00}
+.banner.ok{background:var(--okbg);color:#145c34}
+.banner.bad{background:var(--badbg);color:#8a1f1f}
+.banner.info{background:#e9f1fb;color:#18406b}
+
+.list .it{display:flex;gap:10px;align-items:center;padding:11px 4px;border-bottom:1px solid var(--line);cursor:pointer}
+.list .it:last-child{border-bottom:0}
+.list .it .m{flex:1;min-width:0}
+.list .it .m b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.badge{font-size:11.5px;border-radius:999px;padding:2px 9px;font-weight:700;white-space:nowrap}
+.b-new{background:#e9f1fb;color:#18406b}.b-sent{background:#f1ebff;color:#5b34b5}.b-ok{background:var(--okbg);color:var(--ok)}.b-no{background:var(--badbg);color:var(--bad)}.b-warn{background:var(--warnbg);color:var(--warn)}
+
+.line{border:1px solid var(--line);border-radius:14px;padding:10px;margin-bottom:10px;background:#fcfdff}
+.line .hd{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.line .hd .idx{width:26px;height:26px;border-radius:8px;background:var(--brand2);color:#fff;display:grid;place-items:center;font-size:13px;font-weight:700}
+.line .net{margin-inline-start:auto;font-weight:800}
+.x{border:0;background:var(--badbg);color:var(--bad);width:30px;height:30px;border-radius:9px;font-weight:900;cursor:pointer}
+
+.totals{border-radius:14px;background:var(--brand);color:#fff;padding:12px 14px}
+.totals .tr{display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px dashed #ffffff22}
+.totals .tr:last-child{border:0;font-size:19px;font-weight:800;color:var(--gold2)}
+.totals input{width:110px;padding:5px 8px;background:#ffffff14;border-color:#ffffff33;color:#fff;text-align:center}
+
+table.t{width:100%;border-collapse:collapse;font-size:13px}
+table.t th{background:#eef2f7;font-weight:700;padding:7px 6px;text-align:right;white-space:nowrap}
+table.t td{padding:7px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+table.t td input{padding:6px 7px;border-radius:8px;min-width:64px}
+.tw{overflow-x:auto;border:1px solid var(--line);border-radius:12px}
+.okc{color:var(--ok);font-weight:800}.badc{color:var(--bad);font-weight:800}.warnc{color:var(--warn);font-weight:800}
+
+.seg{display:flex;background:#e7ebf1;border-radius:12px;padding:4px;gap:4px;margin-bottom:12px}
+.seg button{flex:1;border:0;background:transparent;border-radius:9px;padding:8px 6px;font-weight:700;font-size:13px;cursor:pointer;color:var(--muted)}
+.seg button.on{background:#fff;color:var(--ink);box-shadow:0 1px 4px #0001}
+
+.pdfpages canvas,.pdfpages img{display:block;width:100%;height:auto;border-radius:6px;box-shadow:0 2px 12px #0002;margin:0 auto 12px;background:#fff}
+.readable{background:#fff;border-radius:12px;padding:16px;line-height:1.9;font-size:15px}
+.readable h4{margin:14px 0 6px;color:var(--brand2);font-size:16px}
+.readable p{margin:0 0 6px}
+.readable .pg{font-size:12px;color:var(--muted);border-top:1px dashed var(--line);margin:14px 0 8px;padding-top:6px;text-align:center}
+.readable .tot{background:#fff8e6;border-radius:8px;padding:2px 8px;font-weight:700}
+
+.drop{border:2px dashed #b9c4d4;border-radius:16px;padding:22px;text-align:center;background:#f8fafc;cursor:pointer}
+.drop b{display:block;font-size:16px;margin-bottom:4px}
+
+/* Nav */
+nav.tabs{position:fixed;bottom:0;left:0;right:0;z-index:30;background:#fff;border-top:1px solid var(--line);display:flex;padding:6px 6px calc(6px + var(--safe-b));box-shadow:0 -4px 18px #0f1c2e10}
+nav.tabs button{flex:1;border:0;background:transparent;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;color:var(--muted);padding:5px 0;cursor:pointer;font-weight:700}
+nav.tabs button svg{width:23px;height:23px}
+nav.tabs button.on{color:var(--brand2)}
+nav.tabs button.mid span.ic{background:linear-gradient(135deg,#d8b45c,#b8892f);color:#1b1405;border-radius:14px;padding:5px 12px;margin-top:-2px}
+
+/* Modal */
+.modal{position:fixed;inset:0;z-index:60;background:#0b1320aa;display:flex;align-items:flex-end;justify-content:center;animation:fade .2s}
+.modal .sheet{background:var(--bg);width:100%;max-width:760px;max-height:92vh;overflow:auto;border-radius:22px 22px 0 0;padding:16px 14px calc(18px + var(--safe-b));animation:sheet .25s cubic-bezier(.2,.9,.3,1)}
+.modal .sheet h2{margin:2px 0 12px;font-size:18px}
+@keyframes fade{from{opacity:0}}
+@keyframes sheet{from{transform:translateY(40px);opacity:.4}}
+#toast{position:fixed;left:50%;bottom:calc(92px + var(--safe-b));transform:translateX(-50%) translateY(20px);background:#152033;color:#fff;padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;pointer-events:none;transition:.25s;z-index:90;max-width:90vw;text-align:center}
+#toast.on{opacity:1;transform:translateX(-50%)}
+.spin{width:22px;height:22px;border:3px solid #c9d3e0;border-top-color:var(--brand2);border-radius:50%;animation:rot 0.8s linear infinite;display:inline-block;vertical-align:middle}
+@keyframes rot{to{transform:rotate(360deg)}}
+.credit{text-align:center;padding:18px 8px 6px}
+.credit .goldtext{animation:shine 2.6s linear infinite}
+
+#printArea{display:none}
+@media print{
+  body{padding:0;background:#fff}
+  body>*:not(#printArea){display:none!important}
+  #printArea{display:block!important}
+  #printArea img{width:100%;page-break-after:always;display:block}
+  @page{size:A4;margin:0}
+}
+</style>
+</head>
+<body>
+<div id="splash">
+  <img class="sp-icon" src="icons/icon-192.png" alt="">
+  <h1>كوتيشن المعدات</h1>
+  <p>إعداد عروض الأسعار · Equipment Quotations</p>
+  <div class="sign"><small>✦</small><span class="goldtext">DESIGNED BY WAIL ELZAIN</span></div>
+</div>
+
+<header class="top">
+  <img src="icons/icon-192.png" alt="">
+  <div class="t"><b id="hdTitle">كوتيشن المعدات</b><span id="hdSub">عروض الأسعار</span></div>
+  <span class="chip" id="hdMonth"></span>
+</header>
+
+<main id="view"></main>
+
+<nav class="tabs" id="tabs">
+  <button data-go="home"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg></span>الرئيسية</button>
+  <button data-go="archive"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/></svg></span>السجل</button>
+  <button data-go="new" class="mid"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span>كوتيشن جديد</button>
+  <button data-go="import"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 18v-6M9 15l3 3 3-3"/></svg></span>استيراد PDF</button>
+  <button data-go="settings"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></span>الإعدادات</button>
+</nav>
+
+<div id="modal" class="modal hidden"><div class="sheet" id="modalBody"></div></div>
+<div id="toast"></div>
+<div id="printArea"></div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
