@@ -242,7 +242,35 @@ export async function aiRead({ images = [], text = '', key, model }) {
   const j = await r.json();
   const out = (j.content || []).map(c => c.text || '').join('');
   const m = out.match(/\{[\s\S]*\}/); if (!m) throw new Error('القارئ الذكي لم يُرجع بيانات مفهومة');
-  const a = JSON.parse(m[0]);
+  return fromAI(JSON.parse(m[0]));
+}
+// القارئ الذكي بدون مفتاح: داخل Claude يُستخدم حساب المستخدم في Claude مباشرة
+const dataUrlToBlob = d => { const [h, b] = d.split(','); const bin = atob(b); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new Blob([u], { type: (h.match(/data:([^;]+)/) || [])[1] || 'image/jpeg' }); };
+const CLAUDE_ERR = {
+  not_granted: 'لم يتم السماح للتطبيق باستخدام Claude — اضغط "سماح" عند ظهور الطلب ثم أعد المحاولة',
+  sampling_disabled: 'Claude غير متاح لهذا الحساب', rate_limited: 'تم الوصول للحد المسموح مؤقتاً — حاول بعد قليل',
+  session_expired: 'انتهت الجلسة — سجّل الدخول في Claude من جديد', image_rejected: 'الصورة غير مقبولة (الحجم أو النوع) — جرّب صورة أخرى',
+  refused: 'تعذرت قراءة هذا المستند', invalid_json: 'لم تُفهم نتيجة القراءة — اضغط إعادة القراءة', prompt_too_large: 'المستند كبير جداً — اقرأه على أجزاء',
+  images_unavailable: 'قراءة الصور غير متاحة في هذا العرض', cancelled: 'أُلغيت القراءة',
+};
+export async function aiReadClaude(sample, { images = [], text = '', maxCount = 20, onPart }) {
+  const blobs = images.map(i => typeof i === 'string' ? dataUrlToBlob(i) : i);
+  const parts = []; for (let i = 0; i < Math.max(1, blobs.length); i += maxCount) parts.push(blobs.slice(i, i + maxCount));
+  const outs = [];
+  for (let i = 0; i < parts.length; i++) {
+    onPart && onPart(i + 1, parts.length);
+    const note = parts.length > 1 ? `\n\nThese images are pages ${i * maxCount + 1}-${i * maxCount + parts[i].length} of ${blobs.length} of the same document.` : '';
+    try {
+      const a = await sample.json(AI_PROMPT + note + (text ? '\n\nDocument text:\n' + text.slice(0, 60000) : ''), parts[i].length ? { images: parts[i] } : {});
+      outs.push(fromAI(a));
+    } catch (e) { throw new Error('القارئ الذكي: ' + (CLAUDE_ERR[e?.code] || e?.message || 'تعذرت القراءة — حاول مرة أخرى')); }
+  }
+  if (outs.length === 1) return outs[0];
+  const r = outs[0]; // دمج الأجزاء: البنود والنص من كل الأجزاء، والمجاميع من آخر جزء فيه مجاميع
+  for (const o of outs.slice(1)) { r.rows.push(...o.rows); r.lines.push(...o.lines.map(l => ({ ...l, page: l.page + r.lines.length }))); if (Object.keys(o.totals).length) r.totals = { ...r.totals, ...o.totals }; }
+  return r;
+}
+function fromAI(a) {
   const n = v => v == null || v === '' ? null : (isFinite(+normDigits(String(v)).replace(/,/g, '')) ? +normDigits(String(v)).replace(/,/g, '') : null);
   const rows = (a.items || []).filter(i => i && (i.desc || i.unit_price)).map(i => {
     const qty = n(i.qty) ?? 1, price = n(i.unit_price) ?? 0, total = n(i.total);

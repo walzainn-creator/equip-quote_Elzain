@@ -2,7 +2,7 @@
 import { renderDoc, canvasesToPdf } from './pdfgen.js';
 import { amountAr, amountEn } from './words.js';
 
-const VER = '2.2.0';
+const VER = '2.3.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -175,7 +175,9 @@ function readImage(file, max = 500) {
   });
 }
 const fileToDataURL = f => new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(f); });
+function openLink(url) { const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.rel = 'noopener'; document.body.appendChild(a); a.click(); a.remove(); }
 function download(blob, name) {
+  if (DLS) { DLS.save({ filename: name, data: blob }).catch(() => toast('لم يتم حفظ الملف')); return; } // داخل Claude
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
@@ -202,6 +204,7 @@ function vHome() {
   const months = [...new Set(S.quotes.map(q => mkey(q.date)))].sort().reverse().slice(0, 6);
   return `
   ${!mv.reviewed ? `<div class="banner warn">⚠️ <div class="sp">متغيرات <b>${monthLabel(k)}</b> ${mv.copiedFrom ? `منسوخة من ${monthLabel(mv.copiedFrom)}` : 'افتراضية'} — راجعها قبل إصدار العروض.</div><button class="btn sm g" data-act="vars">مراجعة</button></div>` : ''}
+  ${profileBanner()}
   <div class="stats">
     <div class="stat"><span>عروض ${MONTHS[+k.slice(5) - 1]}</span><b>${mq.length}</b></div>
     <div class="stat"><span>قيمة العروض</span><b class="num">${money(sum(mq))}</b></div>
@@ -247,11 +250,20 @@ function bindHome() {
     if (a === 'import') go('import');
     if (a === 'invs') { UI.arcKind = 'invoices'; UI.arcMonth = 'all'; go('archive'); }
     if (a === 'install') installEvt?.prompt();
+    if (a === 'profile') { UI.setTab = 'company'; go('settings'); }
     const q = e.target.closest('[data-q]'); if (q) quoteDetail(q.dataset.q);
     const m = e.target.closest('[data-month]'); if (m) { UI.arcMonth = m.dataset.month; go('archive'); }
   };
 }
 const qItem = q => `<div class="it" data-q="${q.id}"><div class="m"><b>${esc(q.customer.name || q.customer.company || '—')}</b><span class="muted"><span class="num">${q.number}</span> · ${fmtDate(q.date)}</span></div><div style="text-align:left"><b class="num">${money(q.totals.total)}</b><br>${statusBadge(q.status)}</div></div>`;
+// تنبيه: بيانات الشركة ناقصة → العرض لن يبدو احترافياً
+function profileBanner() {
+  const C = S.company; const miss = [];
+  if (!C.nameAr || C.nameAr === DEF_COMPANY.nameAr) miss.push('اسم الشركة');
+  if (!C.logo) miss.push('الشعار'); if (!C.crNo) miss.push('السجل التجاري'); if (!C.vatNo) miss.push('الرقم الضريبي'); if (!C.phone) miss.push('الهاتف');
+  if (!miss.length) return '';
+  return `<div class="banner warn" style="display:flex;align-items:center;gap:8px">🏢 <div class="sp small">أكمل بيانات شركتك حتى تطلع العروض والفواتير احترافية: <b>${miss.join('، ')}</b></div><button class="btn sm g" data-act="profile">إكمال</button></div>`;
+}
 const credit = () => `<div class="credit"><span class="goldtext">DESIGNED BY WAIL ELZAIN</span><div class="muted small" style="margin-top:4px">تصميم Wail Elzain</div></div>`;
 
 // ================= كوتيشن جديد =================
@@ -266,6 +278,7 @@ function vNew() {
   <div class="banner info" style="display:block"><div class="row"><span>رقم العرض التالي</span><b class="num sp" style="text-align:left;font-size:16px">${nextNumber(k)}</b></div>
    <div class="small">متغيرات ${fmtDate(d.date)}: هامش ${num(v.margin)}% · ضريبة ${num(v.vat)}% · دولار ${num(v.usd)}${v._from ? ` <span class="badge b-warn">تغيير يوم ${fmtDate(v._from)}</span>` : ''}</div></div>
   ${!mv.reviewed ? `<div class="banner warn">⚠️ متغيرات ${monthLabel(k)} لم تُراجع بعد.</div>` : ''}
+  ${profileBanner()}
   ${d.ref ? `<div class="banner info small">📎 ${esc(d.ref)}</div>` : ''}
   <div class="card"><h3>👤 بيانات العميل <button class="btn sm o" data-act="cust" style="margin-inline-start:auto">👥 العملاء المحفوظون (${S.customers.length})</button></h3>
     <datalist id="custList">${S.customers.map(x => `<option value="${esc(x.name)}">${esc(x.company || '')}</option>`).join('')}</datalist>
@@ -293,40 +306,41 @@ function vNew() {
   <div class="totals" id="tots">${totalsHtml(t)}</div>
   <div class="card" style="margin-top:12px"><h3>📜 الشروط والأحكام</h3>
     <div class="grid">
-      <div><label>شروط الدفع</label><textarea data-f="payment">${esc(d.payment)}</textarea></div>
-      <div><label>مدة التسليم</label><textarea data-f="delivery">${esc(d.delivery)}</textarea></div>
-      <div><label>الضمان</label><textarea data-f="warranty">${esc(d.warranty)}</textarea></div>
-      <div><label>ملاحظات</label><textarea data-f="notes">${esc(d.notes)}</textarea></div>
+      <div><label>شروط الدفع</label><textarea data-f="payment" dir="auto" rows="2">${esc(d.payment)}</textarea></div>
+      <div><label>مدة التسليم</label><textarea data-f="delivery" dir="auto" rows="2">${esc(d.delivery)}</textarea></div>
+      <div><label>الضمان</label><textarea data-f="warranty" dir="auto" rows="2">${esc(d.warranty)}</textarea></div>
+      <div><label>ملاحظات</label><textarea data-f="notes" dir="auto" rows="2">${esc(d.notes)}</textarea></div>
     </div>
   </div>
-  <button class="btn g block" data-act="review" style="padding:15px;font-size:16px">🔍 مراجعة العمليات والحفظ</button>
+  <div class="grid g2"><button class="btn o" data-act="preview">👁 معاينة الشكل النهائي</button><button class="btn g" data-act="review">🔍 مراجعة وحفظ</button></div>
   <button class="btn o block" data-act="clear" style="margin-top:8px">تفريغ النموذج</button>`;
 }
 function lineCard(l, i, c) {
   const it = l.itemId && S.items.find(x => x.id === l.itemId);
+  const f = c ? `${fq(l.qty || 0)} × ${money(c.price)}${c.discAmt ? ` − ${fq(l.disc)}%` : ''}` : '';
   return `<div class="line" data-i="${i}">
-    <div class="hd"><span class="idx">${i + 1}</span><span class="muted small">${it ? (l.manual ? 'سعر معدّل يدوياً' : 'سعر القائمة') : 'بند يدوي'}${l.code ? ' · ' + esc(l.code) : ''}</span><span class="net num" data-net="${i}">${money(c?.net)}</span><button class="x" data-del="${i}">×</button></div>
-    <div class="grid">
-      <div><label>الوصف *</label><input data-l="${i}" data-k="desc" dir="auto" value="${esc(l.desc)}"></div>
-      <div class="grid g2"><div><label>الموديل / الماركة</label><input data-l="${i}" data-k="model" dir="auto" value="${esc(l.model)}"></div><div><label>الوحدة</label><input data-l="${i}" data-k="unit" value="${esc(l.unit)}"></div></div>
-      <div class="grid" style="grid-template-columns:1fr 1fr 1fr">
-        <div><label>الكمية</label><input data-l="${i}" data-k="qty" inputmode="decimal" value="${esc(l.qty)}"></div>
-        <div><label>سعر الوحدة</label><input data-l="${i}" data-k="price" inputmode="decimal" value="${esc(l.price)}"></div>
-        <div><label>خصم %</label><input data-l="${i}" data-k="disc" inputmode="decimal" value="${esc(l.disc)}"></div>
-      </div>
-      ${it && l.manual ? `<button class="btn sm o" data-reprice="${i}">↺ إرجاع سعر القائمة (${money(sellPrice(it, S.draft.date))})</button>` : ''}
-    </div></div>`;
+    <div class="hd"><span class="idx">${i + 1}</span><input class="ldesc" data-l="${i}" data-k="desc" dir="auto" value="${esc(l.desc)}" placeholder="وصف البند *"><button class="x" data-del="${i}" title="حذف">×</button></div>
+    <div class="lgrid">
+      <div><label>الكمية</label><input data-l="${i}" data-k="qty" inputmode="decimal" value="${esc(l.qty)}"></div>
+      <div><label>الوحدة</label><input data-l="${i}" data-k="unit" value="${esc(l.unit)}"></div>
+      <div class="wide"><label>سعر الوحدة</label><input data-l="${i}" data-k="price" inputmode="decimal" value="${esc(l.price)}"></div>
+      <div><label>خصم %</label><input data-l="${i}" data-k="disc" inputmode="decimal" value="${esc(l.disc)}" placeholder="0"></div>
+    </div>
+    <input class="lmodel" data-l="${i}" data-k="model" dir="auto" value="${esc(l.model)}" placeholder="الموديل / الماركة (اختياري)">
+    <div class="lfoot"><span class="muted small">${it ? (l.manual ? 'سعر معدّل' : 'سعر القائمة') : 'بند يدوي'}${l.code ? ' · ' + esc(l.code) : ''} · <span class="num" dir="ltr" data-f="${i}">${f}</span></span><b class="net num" data-net="${i}">${money(c?.net)}</b></div>
+    ${it && l.manual ? `<button class="btn sm o" data-reprice="${i}" style="margin-top:6px">↺ إرجاع سعر القائمة (${money(sellPrice(it, S.draft.date))})</button>` : ''}
+  </div>`;
 }
 function totalsHtml(t) {
   const C = S.company;
   return `<div class="tr"><span>المجموع</span><b class="num">${money(t.sub)}</b></div>
   <div class="tr"><span>خصم إضافي (${esc(C.currency)})</span><input id="extraDisc" inputmode="decimal" value="${esc(S.draft.extraDisc || '')}" placeholder="0"></div>
-  <div class="tr"><span>ضريبة القيمة المضافة ${t.vat}%</span><b class="num">${money(t.vatAmt)}</b></div>
-  <div class="tr"><span>الإجمالي</span><b class="num">${money(t.total)} ${esc(C.currency)}</b></div>`;
+  <div class="tr"><span>ضريبة القيمة المضافة <span class="num">${t.vat}%</span></span><b class="num">${money(t.vatAmt)}</b></div>
+  <div class="tr"><span>الإجمالي شامل الضريبة</span><b class="num">${money(t.total)} ${esc(C.currency)}</b></div>`;
 }
 function refreshTotals() {
   const d = S.draft; const t = calc(d, effVars(d.date).vat);
-  t.lines.forEach((l, i) => { const e = $(`[data-net="${i}"]`); if (e) e.textContent = money(l.net); });
+  t.lines.forEach((l, i) => { const e = $(`[data-net="${i}"]`); if (e) e.textContent = money(l.net); const f = $(`[data-f="${i}"]`); if (f) f.textContent = `${fq(d.lines[i].qty || 0)} × ${money(l.price)}${l.discAmt ? ` − ${fq(d.lines[i].disc)}%` : ''}`; });
   const tr = $$('#tots .tr');
   tr[0].querySelector('b').textContent = money(t.sub);
   tr[2].querySelector('b').textContent = money(t.vatAmt);
@@ -378,6 +392,11 @@ function bindNew() {
     if (a === 'pick') pickItem();
     if (a === 'cust') pickCustomer();
     if (a === 'review') reviewQuote();
+    if (a === 'preview') {
+      const d = S.draft; const v = effVars(d.date);
+      if (!d.lines.length) return toast('أضف بنداً واحداً على الأقل');
+      previewDoc(quoteDoc({ ...d, number: nextNumber(mkey(d.date)), totals: { vat: v.vat }, preparedBy: S.company.preparedBy, preparedTitle: S.company.preparedTitle }), 'معاينة ' + (d.customer.name || 'مسودة'));
+    }
     if (a === 'clear' && await ask('تفريغ جميع بيانات النموذج؟', 'تفريغ', true)) { S.draft = blankDraft(); save('draft'); render(); }
   };
 }
@@ -571,7 +590,7 @@ function quoteDetail(id) {
   $('#dWa').onclick = () => {
     const msg = `${S.company.nameAr}\nعرض سعر رقم ${q.number}\nالعميل: ${q.customer.name}\nالإجمالي: ${money(q.totals.total)} ${S.company.currency} (شامل الضريبة)\nصالح حتى: ${fmtDate(addDays(q.date, q.validity))}`;
     const ph = normDigits(q.customer.phone).replace(/\D/g, '');
-    window.open(`https://wa.me/${ph.length === 8 ? '968' + ph : ph}?text=${encodeURIComponent(msg)}`, '_blank');
+    openLink(`https://wa.me/${ph.length === 8 ? '968' + ph : ph}?text=${encodeURIComponent(msg)}`);
   };
   $('#dDup').onclick = async () => {
     if (!draftEmpty(S.draft) && !await ask('يوجد كوتيشن غير مكتمل — استبداله؟', 'استبدال', true)) return;
@@ -698,7 +717,7 @@ function invoiceDetail(id) {
   $('#vWa').onclick = () => {
     const msg = `${S.company.nameAr}\n${T.ar} رقم ${inv.number}\nالعميل: ${inv.customer.name}${inv.poNo ? `\nأمر الشراء: ${inv.poNo}` : ''}\nالإجمالي: ${money(inv.totals.total)} ${S.company.currency} (شامل الضريبة)${isTax ? `\nالمتبقي: ${money(rem)} ${S.company.currency}${inv.due ? `\nتاريخ الاستحقاق: ${fmtDate(inv.due)}` : ''}` : ''}`;
     const ph = normDigits(inv.customer.phone).replace(/\D/g, '');
-    window.open(`https://wa.me/${ph.length === 8 ? '968' + ph : ph}?text=${encodeURIComponent(msg)}`, '_blank');
+    openLink(`https://wa.me/${ph.length === 8 ? '968' + ph : ph}?text=${encodeURIComponent(msg)}`);
   };
   $('#vConv') && ($('#vConv').onclick = () => { const q = S.quotes.find(q => q.id === inv.quoteId) || { id: inv.quoteId, number: inv.quoteNumber, customer: inv.customer }; convertForm(q, inv, 'tax'); });
   $('#pAdd') && ($('#pAdd').onclick = async () => {
@@ -781,22 +800,40 @@ async function previewDoc(doc, name) {
     const imgs = pages.map(c => c.toDataURL('image/jpeg', 0.85));
     unlock();
     modal(`<h2>📄 ${esc(fname)}</h2><div class="muted small" style="margin-bottom:8px">${pages.length} صفحة · ${(blob.size / 1024).toFixed(0)} KB</div>
-      <div class="grid g3" style="margin-bottom:12px"><button class="btn g" id="pDl">⤓ تحميل PDF</button><button class="btn o" id="pSh">مشاركة</button><button class="btn o" id="pPr">طباعة</button></div>
+      ${window.claude ? `<button class="btn g block" id="pDl" style="margin-bottom:12px">⤓ حفظ PDF على الجهاز</button>` : `<div class="grid g3" style="margin-bottom:12px"><button class="btn g" id="pDl">⤓ تحميل PDF</button><button class="btn o" id="pSh">مشاركة</button><button class="btn o" id="pPr">طباعة</button></div>`}
       <div class="pdfpages">${imgs.map(s => `<img src="${s}" alt="">`).join('')}</div>
       <button class="btn block" id="pX">إغلاق</button>`);
     $('#pDl').onclick = () => { download(blob, fname); toast('تم تحميل الملف'); };
-    $('#pSh').onclick = async () => {
+    if ($('#pSh')) $('#pSh').onclick = async () => {
       const file = new File([blob], fname, { type: 'application/pdf' });
       if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: name }); } catch { } }
       else { download(blob, fname); toast('المشاركة غير مدعومة هنا — تم تحميل الملف'); }
     };
-    $('#pPr').onclick = () => { $('#printArea').innerHTML = imgs.map(s => `<img src="${s}">`).join(''); setTimeout(() => window.print(), 300); };
+    if ($('#pPr')) $('#pPr').onclick = () => { $('#printArea').innerHTML = imgs.map(s => `<img src="${s}">`).join(''); setTimeout(() => window.print(), 300); };
     $('#pX').onclick = closeModal;
   } catch (e) { console.error(e); unlock(); modal(`<h2>تعذر إنشاء الملف</h2><div class="banner bad">${esc(e.message)}</div><button class="btn block" id="eX">إغلاق</button>`); $('#eX').onclick = closeModal; }
 }
 
 // ================= الاستيراد والقارئ =================
 const IMP = () => import('./importer.js');
+// القارئ الذكي: داخل Claude يعمل بحساب المستخدم بدون مفتاح، وخارجه بمفتاح API إن وُجد
+let CLAUDE = null, DLS = null;
+if (window.claude?.use) {
+  window.claude.use('sample').then(async s => { if (!s) return; const lim = await s.limits().catch(() => null); CLAUDE = { s, maxCount: lim?.images?.maxCount || 0 }; if (['import', 'impdoc', 'settings'].includes(UI.view)) render(); }).catch(() => { });
+  window.claude.use('downloads').then(d => { DLS = d; }).catch(() => { });
+}
+const aiOK = () => !!CLAUDE || !!S.company.aiKey;
+const useAI = () => !!CLAUDE || (S.company.ocrEngine === 'ai' && !!S.company.aiKey);
+const aiName = () => CLAUDE ? 'القارئ الذكي (عبر Claude — بدون مفتاح)' : 'القارئ الذكي';
+async function aiRead({ images = [], text = '' }) {
+  const imp = await IMP();
+  if (CLAUDE) {
+    if (images.length && !CLAUDE.maxCount) throw new Error('قراءة الصور غير متاحة هنا — افتح التطبيق من رابطه داخل Claude');
+    return imp.aiReadClaude(CLAUDE.s, { images, text, maxCount: CLAUDE.maxCount || 20, onPart: (i, n) => n > 1 && progress('القارئ الذكي يقرأ المستند', `الجزء ${i} من ${n}`) });
+  }
+  return imp.aiRead({ images, text, key: S.company.aiKey, model: S.company.aiModel });
+}
+const noAI = () => { closeModal(); UI.setTab = 'reader'; go('settings'); toast('القارئ الذكي يعمل مجاناً داخل Claude — أو أدخل مفتاحاً هنا', 3500); };
 const KIND = { pdf: '📄 PDF', images: '📷 صور', docx: '📝 Word', text: '✍️ نص' };
 function vImport() {
   const C = S.company;
@@ -809,7 +846,7 @@ function vImport() {
    <input type="file" id="inPdf" accept="application/pdf,.pdf" class="hidden">
    <input type="file" id="inImg" accept="image/*" multiple class="hidden">
    <input type="file" id="inDoc" accept=".docx,.txt,.csv,text/plain,text/csv,application/vnd.openxmlformats-officedocument.wordprocessingml.document" class="hidden">
-   <div class="banner info small" style="margin-top:12px">🔎 القارئ الحالي للصور والملفات الممسوحة: <b>${C.ocrEngine === 'ai' && C.aiKey ? 'القارئ الذكي (يقرأ خط اليد)' : 'القارئ المدمج (مطبوع وممسوح)'}</b><span class="sp"></span><button class="btn sm o" data-act="rset">تغيير</button></div>
+   <div class="banner info small" style="margin-top:12px">🔎 القارئ الحالي للصور والملفات الممسوحة: <b>${useAI() ? aiName() + ' — يقرأ خط اليد' : 'القارئ المدمج (مطبوع وممسوح)'}</b><span class="sp"></span><button class="btn sm o" data-act="rset">تغيير</button></div>
    <div class="card"><h3>📁 المستندات المستوردة <span class="n">${S.imports.length}</span></h3>
    <div class="list">${S.imports.slice().reverse().map(f => `<div class="it" data-imp="${f.id}"><div class="m"><b>${esc(f.meta?.company || f.name)}</b><span class="muted">${KIND[f.kind || 'pdf']} · ${esc(f.meta?.docNo || f.name)} · ${fmtDate(f.meta?.date || f.date)} · ${f.rows?.length || 0} بند ${f.reviewed ? '· <span class="okc">مُراجَع</span>' : ''}</span></div><span class="badge ${f.check === 'ok' ? 'b-ok' : f.check === 'diff' ? 'b-warn' : 'b-new'}">${f.check === 'ok' ? 'مطابق' : f.check === 'diff' ? 'فروقات' : 'نص'}</span></div>`).join('') || '<div class="muted">لم يتم استيراد أي مستند بعد.</div>'}</div></div>`;
 }
@@ -856,10 +893,10 @@ async function importPdf(f) {
     if (scanned.length) {
       const C = S.company;
       try {
-        if (C.ocrEngine === 'ai' && C.aiKey) {
+        if (useAI()) {
           progress('القارئ الذكي يقرأ الملف الممسوح', `${scanned.length} صفحة`);
           const cs = await imp.pdfToCanvases(pdf, 1568, scanned);
-          const out = await imp.aiRead({ images: cs.map(c => c.toDataURL('image/jpeg', 0.88)), key: C.aiKey, model: C.aiModel });
+          const out = await aiRead({ images: cs.map(c => c.toDataURL('image/jpeg', 0.88)) });
           Object.assign(rec, out, { engine: 'ai' });
         } else {
           progress('ملف ممسوح ضوئياً', `تجهيز ${scanned.length} صفحة للقراءة...`);
@@ -874,7 +911,7 @@ async function importPdf(f) {
           <div class="muted small" style="margin-bottom:10px">القارئ المدمج يحتاج اتصالاً بالإنترنت في أول استخدام فقط. تأكد من الاتصال ثم اضغط إعادة القراءة.</div>
           <div class="grid"><button class="btn g" id="rr1">🔎 إعادة القراءة الآن</button><button class="btn o" id="rr2">✨ القارئ الذكي (خط اليد)</button><button class="btn" id="rr3">إغلاق</button></div>`);
         $('#rr1').onclick = () => reread(rec, 'builtin');
-        $('#rr2').onclick = () => { if (!S.company.aiKey) { closeModal(); UI.setTab = 'reader'; go('settings'); toast('أدخل مفتاح القارئ الذكي'); } else reread(rec, 'ai'); };
+        $('#rr2').onclick = () => { if (!aiOK()) noAI(); else reread(rec, 'ai'); };
         $('#rr3').onclick = closeModal;
         return;
       }
@@ -921,7 +958,7 @@ async function prepImages(files) {
     <div class="muted small" style="margin-bottom:8px">اجعل النص في وضع مستقيم باستخدام أزرار التدوير. يمكنك إضافة عدة صفحات.</div>
     <div class="grid g2" id="thumbs"></div>
     <label class="row" style="margin:12px 2px;color:var(--ink);font-size:14px"><input type="checkbox" id="enh" checked style="width:auto"> تحسين الصورة (إزالة الظلال وزيادة الوضوح)</label>
-    <label>محرك القراءة</label><select id="eng"><option value="builtin">القارئ المدمج — مجاني (مطبوع وممسوح)</option><option value="ai" ${C.ocrEngine === 'ai' ? 'selected' : ''}>القارئ الذكي — خط اليد ${C.aiKey ? '' : '(أدخل المفتاح في الإعدادات)'}</option></select>
+    <label>محرك القراءة</label><select id="eng"><option value="builtin">القارئ المدمج — مجاني (مطبوع وممسوح)</option><option value="ai" ${useAI() ? 'selected' : ''} ${aiOK() ? '' : 'disabled'}>القارئ الذكي — خط اليد ${CLAUDE ? '(عبر Claude بدون مفتاح)' : C.aiKey ? '' : '(متاح داخل Claude)'}</option></select>
     <input id="imgName" placeholder="اسم المستند (اختياري)" style="margin-top:10px">
     <div class="row" style="margin-top:12px"><button class="btn g sp" id="goOcr">🔎 ابدأ القراءة</button><button class="btn o sp" id="ix">إلغاء</button></div>`);
   draw();
@@ -938,7 +975,7 @@ async function prepImages(files) {
       if (eng === 'ai') {
         progress('القارئ الذكي يقرأ المستند', 'قراءة خط اليد والجداول...');
         const imgs = items.map(it => imp.prepareCanvas(it.img, it.rot, false, 1568).toDataURL('image/jpeg', 0.88));
-        Object.assign(rec, await imp.aiRead({ images: imgs, key: C.aiKey, model: C.aiModel })); rec.engine = 'ai';
+        Object.assign(rec, await aiRead({ images: imgs })); rec.engine = 'ai';
       } else {
         await ocrInto(rec, items.map(it => imp.prepareCanvas(it.img, it.rot, enh, 2200)), imp);
       }
@@ -965,7 +1002,7 @@ async function reread(rec, eng) {
     if (eng === 'ai') {
       progress('القارئ الذكي يقرأ المستند', 'قراءة خط اليد والجداول...');
       const text = canvases.length ? '' : rec.lines.map(l => l.cells.join(' | ')).join('\n');
-      const out = await imp.aiRead({ images: canvases.map(c => c.toDataURL('image/jpeg', 0.88)), text, key: C.aiKey, model: C.aiModel });
+      const out = await aiRead({ images: canvases.map(c => c.toDataURL('image/jpeg', 0.88)), text });
       Object.assign(rec, out, { engine: 'ai', meta: out.meta });
     } else {
       if (!canvases.length) throw new Error('هذا المستند نصي — لا يحتاج قراءة ضوئية');
@@ -1004,14 +1041,23 @@ function vImpDoc() {
     const c = checkImport(rec);
     const eng = { text: 'نص رقمي', ocr: 'قراءة ضوئية', mixed: 'نص رقمي + قراءة ضوئية', ai: 'القارئ الذكي' }[rec.engine] || '';
     body = `
-    <div class="card"><h3>🏷️ بيانات المستند <span class="n">سُجّلت تلقائياً · ${esc(rec.created || fmtDate(rec.date))}</span></h3>
-      <div class="grid g2">${META_F.map(([k, l]) => `<div><label>${l}</label><input data-m="${k}" ${k === 'date' ? 'type="date"' : 'dir="auto"'} value="${esc(M[k] || '')}"></div>`).join('')}
+    <details class="card" ${M.company || M.docNo ? '' : 'open'}><summary style="cursor:pointer"><h3 style="margin:0">🏷️ بيانات المستند <span class="n">${esc([M.company, M.docNo, fmtDate(M.date)].filter(Boolean).join(' · ') || 'اضغط للتعبئة')}</span></h3></summary>
+      <div class="grid g2" style="margin-top:10px">${META_F.map(([k, l]) => `<div><label>${l}</label><input data-m="${k}" ${k === 'date' ? 'type="date"' : 'dir="auto"'} value="${esc(M[k] || '')}"></div>`).join('')}
       <div><label>العملة</label><select id="rCur">${['OMR', 'USD', 'EUR', 'AED'].map(x => `<option ${rec.cur === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div></div>
       <div class="muted small" style="margin-top:8px">${KIND[rec.kind || 'pdf']} · ${rec.pages} صفحة · ${eng}${rec.confidence ? ` · دقة القراءة التقديرية <b class="${rec.confidence >= 85 ? 'okc' : 'warnc'}">${rec.confidence}%</b>` : ''}</div>
       ${(rec.engine === 'ocr' || rec.engine === 'mixed') && rec.confidence && rec.confidence < 85 ? '<div class="banner warn small" style="margin-top:8px">دقة القراءة منخفضة — قارن الأرقام بالأصل، أو أعد القراءة بالقارئ الذكي.</div>' : ''}
       ${rec.kind === 'pdf' || rec.kind === 'images' ? `<div class="row" style="margin-top:8px"><button class="btn sm o" data-act="re-builtin">🔎 إعادة القراءة (المدمج)</button><button class="btn sm o" data-act="re-ai">✨ إعادة القراءة (الذكي — خط اليد)</button></div>` : `<div class="row" style="margin-top:8px"><button class="btn sm o" data-act="re-ai">✨ تنظيم بالقارئ الذكي</button></div>`}
-    </div>
+    </details>
     ${c.ok ? '<div class="banner ok">✔ جميع العمليات الحسابية في المستند صحيحة</div>' : rec.rows.length ? `<div class="banner warn">⚠ توجد فروقات: ${c.rowsBad} بند${c.checks.filter(x => Math.abs(num(x[1]) - x[2]) > c.tol).length ? ' + فروقات في المجاميع' : ''} — راجع الخانات المظللة وعدّلها</div>` : '<div class="banner info">لم يتم التعرف على بنود تلقائياً — أضفها يدوياً أو أعد القراءة.</div>'}
+    ${c.rows.length ? `<div class="card"><h3>📋 البنود المقروءة <span class="n">${c.rows.length} بند · ${esc(rec.cur || 'OMR')}</span></h3><div class="tw"><table class="t sumt">
+      <tr><th>م</th><th>الوصف</th><th>الكمية</th><th>السعر</th><th>المبلغ</th><th></th></tr>
+      ${c.rows.map((r, i) => `<tr class="${r.ok ? '' : 'bad'}"><td>${i + 1}</td><td dir="auto" style="text-align:start">${esc(r.desc) || '<span class="muted">—</span>'}${r.unit ? `<div class="muted small">${esc(r.unit)}</div>` : ''}</td><td class="num">${fq(r.qty)}</td><td class="num">${money(r.price)}</td><td class="num"><b>${money(r.comp)}</b></td><td>${r.ok ? '<span class="okc">✔</span>' : '<span class="badc">✖</span>'}</td></tr>`).join('')}
+      <tr class="tot"><td></td><td colspan="3">المجموع</td><td class="num"><b>${money(c.sub)}</b></td><td></td></tr>
+      ${c.disc ? `<tr><td></td><td colspan="3">الخصم</td><td class="num">- ${money(c.disc)}</td><td></td></tr>` : ''}
+      ${rec.totals?.vat != null || rec.totals?.vatPct != null ? `<tr><td></td><td colspan="3">الضريبة <span class="num">${fq(c.vatPct)}%</span></td><td class="num">${money(c.vat)}</td><td></td></tr>` : ''}
+      <tr class="tot"><td></td><td colspan="3">الإجمالي</td><td class="num"><b>${money(c.grand)}</b></td><td></td></tr>
+      </table></div></div>` : ''}
+    <details ${c.ok ? '' : 'open'} class="card"><summary style="cursor:pointer;font-weight:800">✏️ تعديل البنود ${c.ok ? '' : '<span class="badc small">— يوجد ما يحتاج تصحيح</span>'}</summary><div style="margin-top:10px">
     ${c.rows.map((r, i) => `<div class="line" style="${r.ok ? '' : 'background:#fff8e8;border-color:#f0c56b'}">
       <div class="hd"><span class="idx">${i + 1}</span><input data-r="${i}" data-k="desc" dir="auto" value="${esc(r.desc)}" style="flex:1"><button class="x" data-rdel="${i}">×</button></div>
       <div class="grid" style="grid-template-columns:1fr 1fr 1fr">
@@ -1019,7 +1065,7 @@ function vImpDoc() {
         <div><label>سعر الوحدة</label><input data-r="${i}" data-k="price" inputmode="decimal" value="${esc(r.price)}"></div>
         <div><label>في المستند</label><input data-r="${i}" data-k="stated" inputmode="decimal" value="${r.has ? esc(r.stated) : ''}" placeholder="—"></div></div>
       <div class="row small" style="margin-top:8px"><span class="${r.ok ? 'okc' : 'badc'}">المحسوب: <span class="num">${money(r.comp)}</span> ${r.ok ? (r.has ? '✔ مطابق' : '') : '✖ الفرق ' + `<span class="num">${money(num(r.stated) - r.comp)}</span>`}</span><span class="sp"></span>${!r.ok ? `<button class="btn sm o" data-fix="${i}">اعتماد المحسوب</button>` : ''}</div></div>`).join('')}
-    <button class="btn sm o" data-act="radd" style="margin-top:2px">＋ إضافة بند</button>
+    <button class="btn sm o" data-act="radd" style="margin-top:2px">＋ إضافة بند</button></div></details>
     <div class="card" style="margin-top:12px"><h3>🧮 مراجعة المجاميع</h3>
       <div class="tw"><table class="t"><tr><th>البند</th><th>في المستند</th><th>المحسوب</th><th>الفرق</th></tr>
       ${rec.totals?.sub == null ? `<tr><td>مجموع البنود</td><td class="num">—</td><td class="num"><b>${money(c.sub)}</b></td><td></td></tr>` : ''}
@@ -1088,7 +1134,7 @@ async function bindImpDoc() {
     const cur = rec.cur || 'OMR'; const M = rec.meta || {};
     if (a === 'back') go('import');
     if (a === 're-builtin') reread(rec, 'builtin');
-    if (a === 're-ai') { if (!S.company.aiKey) { toast('أدخل مفتاح القارئ الذكي أولاً', 3000); UI.setTab = 'reader'; go('settings'); } else reread(rec, 'ai'); }
+    if (a === 're-ai') { if (!aiOK()) noAI(); else reread(rec, 'ai'); }
     if (a === 'radd') { rec.rows.push({ id: uid(), desc: '', qty: 1, price: 0, stated: null, unit: '' }); save('imports'); rerender(); }
     if (a === 'rdone') { rec.reviewed = true; rec.check = checkImport(rec).ok ? 'ok' : 'diff'; save('imports'); toast('تم اعتماد المراجعة'); rerender(); }
     if (a === 'rdel' && await ask('حذف هذا المستند من التطبيق؟', 'حذف', true)) { await DB.del('files', rec.id); S.imports = S.imports.filter(f => f.id !== rec.id); save('imports'); go('import'); }
@@ -1207,14 +1253,13 @@ function vSettings() {
   }
   if (tab === 'reader') {
     body = `<div class="card"><h3>🔎 قارئ المستندات</h3>
-      <label>المحرك الافتراضي للصور والملفات الممسوحة</label>
-      <select data-c="ocrEngine"><option value="builtin" ${C.ocrEngine !== 'ai' ? 'selected' : ''}>القارئ المدمج — مجاني</option><option value="ai" ${C.ocrEngine === 'ai' ? 'selected' : ''}>القارئ الذكي — يقرأ خط اليد</option></select>
-      <div class="banner info small" style="margin-top:10px;display:block"><b>القارئ المدمج:</b> يقرأ المطبوع والممسوح ضوئياً بالعربي والإنجليزي، ويعمل على الجهاز. يحتاج إنترنت في أول استخدام فقط لتحميل المحرك (حوالي 15 ميجا). دقته ضعيفة مع خط اليد.</div>
-      <div class="banner info small" style="display:block"><b>القارئ الذكي:</b> يقرأ خط اليد والصور الصعبة ويرتب البنود والمجاميع تلقائياً. يحتاج إنترنت ومفتاح Claude API من console.anthropic.com، وتُحتسب تكلفة بسيطة لكل قراءة على حساب صاحب المفتاح.</div>
-      <label>مفتاح API (يُحفظ على هذا الجهاز فقط)</label><input data-c="aiKey" type="password" dir="ltr" value="${esc(C.aiKey)}" placeholder="sk-ant-..." autocomplete="off">
-      <label style="margin-top:10px">النموذج</label><input data-c="aiModel" dir="ltr" value="${esc(C.aiModel)}">
-      <div class="banner warn small" style="margin-top:10px">لا تشارك هذا الجهاز أو النسخة الاحتياطية مع أحد وفيها مفتاحك — المفتاح لا يُصدَّر في النسخ الاحتياطية.</div>
-      <div class="muted small">مهما كان القارئ، تبقى خطوة "مراجعة العمليات" إلزامية: كل رقم مقروء يُعاد حسابه ويُقارن قبل استخدامه.</div></div>`;
+      ${CLAUDE ? `<div class="banner ok" style="display:block"><b>✔ القارئ الذكي مفعّل مجاناً</b><br><span class="small">التطبيق مفتوح داخل Claude، فيقرأ الصور والملفات الممسوحة وخط اليد بحسابك في Claude — بدون مفتاح وبدون أي اشتراك إضافي. عند أول قراءة يطلب Claude الإذن مرة واحدة: اضغط "سماح".</span></div>`
+      : `<div class="banner info" style="display:block"><b>القارئ المدمج — مجاني ويعمل الآن</b><br><span class="small">يقرأ المطبوع والممسوح ضوئياً بالعربي والإنجليزي على الجهاز (يحتاج إنترنت أول مرة فقط). لخط اليد والصور الصعبة افتح نسخة التطبيق داخل Claude — القراءة فيها مجانية بحسابك بدون مفتاح.</span></div>`}
+      <div class="muted small">مهما كان القارئ، تبقى خطوة "مراجعة العمليات" إلزامية: كل رقم مقروء يُعاد حسابه ويُقارن قبل استخدامه.</div>
+      ${CLAUDE ? '' : `<details style="margin-top:12px"><summary class="muted small" style="cursor:pointer">خيار متقدم: مفتاح API (اختياري — غير مطلوب)</summary>
+      <select data-c="ocrEngine" style="margin-top:8px"><option value="builtin" ${C.ocrEngine !== 'ai' ? 'selected' : ''}>القارئ المدمج</option><option value="ai" ${C.ocrEngine === 'ai' ? 'selected' : ''}>القارئ الذكي بمفتاح</option></select>
+      <input data-c="aiKey" type="password" dir="ltr" value="${esc(C.aiKey)}" placeholder="sk-ant-... (اختياري)" autocomplete="off" style="margin-top:8px">
+      <input data-c="aiModel" dir="ltr" value="${esc(C.aiModel)}" style="margin-top:8px"></details>`}</div>`;
   }
   if (tab === 'backup') {
     body = `<div class="card"><h3>💾 النسخ الاحتياطي</h3><div class="muted" style="margin-bottom:10px">جميع البيانات محفوظة على هذا الجهاز فقط. صدّر نسخة احتياطية بانتظام.</div>
@@ -1373,5 +1418,5 @@ window.__app = { S, effVars, sellPrice, calc, verify, priceAt }; // للاختب
   window.__app.S = S;
   render();
   setTimeout(() => $('#splash').classList.add('out'), Math.max(0, 2300 - (Date.now() - t0)));
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => { });
+  if ('serviceWorker' in navigator && location.protocol !== 'file:' && !window.claude) navigator.serviceWorker.register('sw.js').catch(() => { });
 })();

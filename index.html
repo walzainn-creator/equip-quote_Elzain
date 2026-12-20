@@ -6,6 +6,7 @@
 <meta name="theme-color" content="#0f1c2e">
 <meta name="description" content="تطبيق إعداد عروض الأسعار (كوتيشن) لشركات تجارة المعدات">
 <title>كوتيشن المعدات</title>
+<meta name="claude:search" content="Arabic quotation and invoice app for an equipment trading company. Build price quotes with monthly exchange rates and margins, export professional bilingual PDFs, convert quotes to tax or proforma invoices, and read supplier documents and handwritten orders.">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" type="image/png" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
@@ -100,6 +101,13 @@ main{max-width:760px;margin:0 auto;padding:14px 14px 30px}
 .line .hd{display:flex;align-items:center;gap:8px;margin-bottom:8px}
 .line .hd .idx{width:26px;height:26px;border-radius:8px;background:var(--brand2);color:#fff;display:grid;place-items:center;font-size:13px;font-weight:700}
 .line .net{margin-inline-start:auto;font-weight:800}
+.line .hd .ldesc{flex:1;font-weight:700}
+.line .lgrid{display:grid;grid-template-columns:1fr 1fr 1.5fr 1fr;gap:8px}
+.line .lgrid label{font-size:11px;margin-bottom:2px}
+.line .lgrid input{text-align:center;padding-inline:6px}
+.line .lmodel{margin-top:8px;font-size:13px;padding-block:7px;background:#f7f9fc}
+.line .lfoot{display:flex;align-items:center;gap:8px;margin-top:8px;padding-top:8px;border-top:1px dashed var(--line)}
+.line .lfoot .net{font-size:17px;color:var(--brand2)}
 .x{border:0;background:var(--badbg);color:var(--bad);width:30px;height:30px;border-radius:9px;font-weight:900;cursor:pointer}
 
 .totals{border-radius:14px;background:var(--brand);color:#fff;padding:12px 14px}
@@ -158,6 +166,10 @@ nav.tabs button.mid span.ic{background:linear-gradient(135deg,#d8b45c,#b8892f);c
   #printArea img{width:100%;page-break-after:always;display:block}
   @page{size:A4;margin:0}
 }
+.sumt td,.sumt th{vertical-align:top}
+.sumt tr.bad td{background:#fff4e0}
+.sumt tr.tot td{background:#f2f5fa;font-weight:700}
+details.card>summary{list-style:none}details.card>summary::-webkit-details-marker{display:none}
 </style>
 </head>
 <body>
