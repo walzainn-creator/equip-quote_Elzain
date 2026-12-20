@@ -7,7 +7,8 @@ async function lib() {
 }
 export async function openPdf(buf) {
   const p = await lib();
-  return p.getDocument({ data: new Uint8Array(buf), standardFontDataUrl: BASE + 'standard_fonts/', isEvalSupported: false }).promise;
+  // wasmUrl ضروري لفك صور الملفات الممسوحة (JBIG2 / JPEG2000 / CCITT) — بدونه تظهر الصفحات بيضاء
+  return p.getDocument({ data: new Uint8Array(buf), standardFontDataUrl: BASE + 'standard_fonts/', wasmUrl: BASE + 'wasm/', iccUrl: BASE + 'iccs/', cMapUrl: BASE + 'cmaps/', cMapPacked: true, isEvalSupported: false, enableXfa: false }).promise;
 }
 export async function renderPages(pdf, container, scale = 1) {
   container.innerHTML = '';
@@ -23,14 +24,16 @@ export async function renderPages(pdf, container, scale = 1) {
   }
 }
 // صفحات PDF كصور (للقراءة الضوئية للملفات الممسوحة)
-export async function pdfToCanvases(pdf, maxW = 2200) {
+export async function pdfToCanvases(pdf, maxW = 2200, pages = null, enhance = false) {
   const out = [];
-  for (let i = 1; i <= pdf.numPages; i++) {
+  for (const i of (pages || Array.from({ length: pdf.numPages }, (_, k) => k + 1))) {
     const page = await pdf.getPage(i); const v1 = page.getViewport({ scale: 1 });
     const vp = page.getViewport({ scale: Math.min(3, maxW / v1.width) });
     const c = document.createElement('canvas'); c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
     const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
-    await page.render({ canvasContext: x, viewport: vp }).promise; out.push(c);
+    await page.render({ canvasContext: x, viewport: vp }).promise;
+    if (enhance) enhanceCanvas(c);
+    out.push(c);
   }
   return out;
 }
@@ -73,7 +76,7 @@ function groupItems(items, page, yUp) {
     for (const it of g.items) {
       const gap = prev ? (rtl ? prev.x - (it.x + it.w) : it.x - (prev.x + prev.w)) : 0;
       if (!cur || gap > g.h * 1.3) { cur = { t: it.s.trim() }; cells.push(cur); }
-      else cur.t += (gap > g.h * 0.12 ? ' ' : '') + it.s.trim();
+      else cur.t += (it.word || gap > g.h * 0.12 ? ' ' : '') + it.s.trim();
       prev = it;
     }
     const clean = cells.map(c => c.t.replace(/\s+/g, ' ').trim()).filter(Boolean);
@@ -194,7 +197,7 @@ async function tesseract() {
   }
   return tWorker;
 }
-export async function ocrCanvases(canvases, onProgress) {
+export async function ocrCanvases(canvases, onProgress, pageNums = null) {
   const lines = []; let conf = 0;
   for (let i = 0; i < canvases.length; i++) {
     tProgress = m => onProgress && onProgress({ page: i + 1, pages: canvases.length, status: m.status, p: m.progress || 0 });
@@ -205,10 +208,11 @@ export async function ocrCanvases(canvases, onProgress) {
     const items = [];
     for (const ln of (data.lines || [])) for (const wd of (ln.words || [])) {
       const t = (wd.text || '').trim(); if (!t || (wd.confidence ?? 100) < 25) continue;
-      const b = wd.bbox; items.push({ s: fixOcr(t), x: b.x0, y: (ln.bbox.y0 + ln.bbox.y1) / 2, h: Math.max(8, ln.bbox.y1 - ln.bbox.y0), w: b.x1 - b.x0, rtl: ARX.test(t) });
+      const b = wd.bbox; items.push({ s: fixOcr(t), x: b.x0, y: (ln.bbox.y0 + ln.bbox.y1) / 2, h: Math.max(8, ln.bbox.y1 - ln.bbox.y0), w: b.x1 - b.x0, rtl: ARX.test(t), word: true });
     }
-    if (!items.length && data.text) lines.push(...textToLines(data.text, i + 1));
-    else lines.push(...groupItems(items, i + 1, false));
+    const pn = pageNums ? pageNums[i] : i + 1;
+    if (!items.length && data.text) lines.push(...textToLines(data.text, pn));
+    else lines.push(...groupItems(items, pn, false));
   }
   tProgress = null;
   return { lines, confidence: canvases.length ? Math.round(conf / canvases.length) : 0 };

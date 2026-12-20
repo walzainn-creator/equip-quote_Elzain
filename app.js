@@ -2,7 +2,7 @@
 import { renderDoc, canvasesToPdf } from './pdfgen.js';
 import { amountAr, amountEn } from './words.js';
 
-const VER = '2.0.0';
+const VER = '2.1.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -646,11 +646,37 @@ async function importPdf(f) {
     const imp = await IMP(); const buf = await f.arrayBuffer();
     const pdf = await imp.openPdf(buf.slice(0));
     const rec = newRec(f.name, 'pdf'); rec.pages = pdf.numPages;
-    rec.lines = await imp.extractLines(pdf); rec.engine = 'text';
+    const textLines = await imp.extractLines(pdf);
+    // الصفحات الممسوحة ضوئياً = صفحات بلا نص رقمي تقريباً
+    const chars = {}; textLines.forEach(l => chars[l.page] = (chars[l.page] || 0) + l.text.replace(/\s/g, '').length);
+    const scanned = Array.from({ length: pdf.numPages }, (_, i) => i + 1).filter(p => (chars[p] || 0) < 40);
+    rec.lines = textLines.filter(l => !scanned.includes(l.page)); rec.engine = 'text'; rec.scannedPages = scanned.length;
     const blob = new Blob([buf], { type: 'application/pdf' });
-    if (rec.lines.length < 3) { // ملف ممسوح ضوئياً → قراءة ضوئية
-      try { await ocrInto(rec, await imp.pdfToCanvases(pdf), imp); }
-      catch (err) { toast(err.message, 5000); }
+    if (scanned.length) {
+      const C = S.company;
+      try {
+        if (C.ocrEngine === 'ai' && C.aiKey) {
+          progress('القارئ الذكي يقرأ الملف الممسوح', `${scanned.length} صفحة`);
+          const cs = await imp.pdfToCanvases(pdf, 1568, scanned);
+          const out = await imp.aiRead({ images: cs.map(c => c.toDataURL('image/jpeg', 0.88)), key: C.aiKey, model: C.aiModel });
+          Object.assign(rec, out, { engine: 'ai' });
+        } else {
+          progress('ملف ممسوح ضوئياً', `تجهيز ${scanned.length} صفحة للقراءة...`);
+          const cs = await imp.pdfToCanvases(pdf, 2400, scanned, true);
+          const t = { lines: [] }; await ocrInto(t, cs, imp, scanned);
+          rec.lines = [...rec.lines, ...t.lines].sort((a, b) => a.page - b.page); rec.confidence = t.confidence; rec.engine = rec.lines.length && textLines.length ? 'mixed' : 'ocr';
+        }
+      } catch (err) {
+        await finishImport(rec, blob);
+        unlock();
+        modal(`<h2>الملف ممسوح ضوئياً</h2><div class="banner warn">حُفظ الملف، لكن تعذرت قراءته الآن: ${esc(err.message)}</div>
+          <div class="muted small" style="margin-bottom:10px">القارئ المدمج يحتاج اتصالاً بالإنترنت في أول استخدام فقط. تأكد من الاتصال ثم اضغط إعادة القراءة.</div>
+          <div class="grid"><button class="btn g" id="rr1">🔎 إعادة القراءة الآن</button><button class="btn o" id="rr2">✨ القارئ الذكي (خط اليد)</button><button class="btn" id="rr3">إغلاق</button></div>`);
+        $('#rr1').onclick = () => reread(rec, 'builtin');
+        $('#rr2').onclick = () => { if (!S.company.aiKey) { closeModal(); UI.setTab = 'reader'; go('settings'); toast('أدخل مفتاح القارئ الذكي'); } else reread(rec, 'ai'); };
+        $('#rr3').onclick = closeModal;
+        return;
+      }
     }
     await finishImport(rec, blob);
   } catch (err) { importError(err); }
@@ -719,12 +745,12 @@ async function prepImages(files) {
     } catch (err) { importError(err); }
   };
 }
-async function ocrInto(rec, canvases, imp) {
+async function ocrInto(rec, canvases, imp, pageNums) {
   progress('جاري القراءة الضوئية', 'تحميل محرك القراءة...', 0);
   const r = await imp.ocrCanvases(canvases, p => {
     const msg = p.status === 'recognizing text' ? `قراءة الصفحة ${p.page} من ${p.pages}` : (/load|initial/.test(p.status) ? 'تحميل محرك القراءة (أول مرة فقط)...' : p.status);
     progress('جاري القراءة الضوئية', msg, ((p.page - 1) + (p.status === 'recognizing text' ? p.p : 0)) / p.pages);
-  });
+  }, pageNums);
   rec.lines = r.lines; rec.confidence = r.confidence; rec.engine = 'ocr'; rec.rows = undefined;
 }
 // إعادة القراءة لمستند محفوظ (بمحرك مختلف)
@@ -733,7 +759,7 @@ async function reread(rec, eng) {
   try {
     const data = await DB.get('files', rec.id);
     let canvases = [];
-    if (rec.kind === 'pdf') { const pdf = await imp.openPdf(await data.arrayBuffer()); canvases = await imp.pdfToCanvases(pdf, eng === 'ai' ? 1568 : 2200); }
+    if (rec.kind === 'pdf') { const pdf = await imp.openPdf(await data.arrayBuffer()); canvases = await imp.pdfToCanvases(pdf, eng === 'ai' ? 1568 : 2400, null, eng !== 'ai'); }
     else if (rec.kind === 'images') { for (let i = 0; i < data.blobs.length; i++) { const img = await imp.loadImage(await fileToDataURL(data.blobs[i])); canvases.push(imp.prepareCanvas(img, rec.rots?.[i] || 0, eng !== 'ai', eng === 'ai' ? 1568 : 2200)); } }
     if (eng === 'ai') {
       progress('القارئ الذكي يقرأ المستند', 'قراءة خط اليد والجداول...');
@@ -775,13 +801,13 @@ function vImpDoc() {
   if (tab === 'text') body = rec.lines.length ? `<div class="readable" id="rd"></div>` : `<div class="banner warn">لم يُستخرج نص من هذا المستند. استخدم "إعادة القراءة" في تبويب المراجعة.</div>`;
   if (tab === 'review') {
     const c = checkImport(rec);
-    const eng = { text: 'نص رقمي', ocr: 'قراءة ضوئية', ai: 'القارئ الذكي' }[rec.engine] || '';
+    const eng = { text: 'نص رقمي', ocr: 'قراءة ضوئية', mixed: 'نص رقمي + قراءة ضوئية', ai: 'القارئ الذكي' }[rec.engine] || '';
     body = `
     <div class="card"><h3>🏷️ بيانات المستند <span class="n">سُجّلت تلقائياً · ${esc(rec.created || fmtDate(rec.date))}</span></h3>
       <div class="grid g2">${META_F.map(([k, l]) => `<div><label>${l}</label><input data-m="${k}" ${k === 'date' ? 'type="date"' : 'dir="auto"'} value="${esc(M[k] || '')}"></div>`).join('')}
       <div><label>العملة</label><select id="rCur">${['OMR', 'USD', 'EUR', 'AED'].map(x => `<option ${rec.cur === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div></div>
       <div class="muted small" style="margin-top:8px">${KIND[rec.kind || 'pdf']} · ${rec.pages} صفحة · ${eng}${rec.confidence ? ` · دقة القراءة التقديرية <b class="${rec.confidence >= 85 ? 'okc' : 'warnc'}">${rec.confidence}%</b>` : ''}</div>
-      ${rec.engine === 'ocr' && rec.confidence && rec.confidence < 85 ? '<div class="banner warn small" style="margin-top:8px">دقة القراءة منخفضة — قارن الأرقام بالأصل، أو أعد القراءة بالقارئ الذكي.</div>' : ''}
+      ${(rec.engine === 'ocr' || rec.engine === 'mixed') && rec.confidence && rec.confidence < 85 ? '<div class="banner warn small" style="margin-top:8px">دقة القراءة منخفضة — قارن الأرقام بالأصل، أو أعد القراءة بالقارئ الذكي.</div>' : ''}
       ${rec.kind === 'pdf' || rec.kind === 'images' ? `<div class="row" style="margin-top:8px"><button class="btn sm o" data-act="re-builtin">🔎 إعادة القراءة (المدمج)</button><button class="btn sm o" data-act="re-ai">✨ إعادة القراءة (الذكي — خط اليد)</button></div>` : `<div class="row" style="margin-top:8px"><button class="btn sm o" data-act="re-ai">✨ تنظيم بالقارئ الذكي</button></div>`}
     </div>
     ${c.ok ? '<div class="banner ok">✔ جميع العمليات الحسابية في المستند صحيحة</div>' : rec.rows.length ? `<div class="banner warn">⚠ توجد فروقات: ${c.rowsBad} بند${c.checks.filter(x => Math.abs(num(x[1]) - x[2]) > c.tol).length ? ' + فروقات في المجاميع' : ''} — راجع الخانات المظللة وعدّلها</div>` : '<div class="banner info">لم يتم التعرف على بنود تلقائياً — أضفها يدوياً أو أعد القراءة.</div>'}
