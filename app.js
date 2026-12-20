@@ -1,13 +1,15 @@
 // كوتيشن المعدات — تصميم Wail Elzain
 import { renderDoc, canvasesToPdf } from './pdfgen.js';
+import { amountAr, amountEn } from './words.js';
 
-const VER = '1.0.0';
+const VER = '2.0.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const pad = n => String(n).padStart(2, '0');
 const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const nowStr = () => { const d = new Date(); return `${fmtDate(todayISO())} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const mkey = d => (d || todayISO()).slice(0, 7);
 const addDays = (iso, n) => { const d = new Date(iso + 'T00:00:00'); d.setDate(d.getDate() + Number(n || 0)); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
@@ -15,20 +17,23 @@ const monthLabel = k => { const [y, m] = k.split('-'); return `${MONTHS[+m - 1]}
 const fmtDate = iso => { if (!iso) return ''; const [y, m, d] = iso.split('-'); return `${d}/${m}/${y}`; };
 const normDigits = s => String(s ?? '').replace(/[\u0660-\u0669]/g, d => d.charCodeAt(0) - 1632).replace(/[\u06F0-\u06F9]/g, d => d.charCodeAt(0) - 1776).replace(/\u066B/g, '.').replace(/[\u066C,]/g, '');
 const num = v => { const n = parseFloat(normDigits(v)); return isFinite(n) ? n : 0; };
-const dec = () => Number(S.company.dec ?? 3);
-const rnd = (n, d = dec()) => Math.round((n + Number.EPSILON) * 10 ** d) / 10 ** d;
+const dec = () => Math.min(3, Math.max(0, Number(S.company.dec ?? 3)));
+const FAC = () => 10 ** dec();
+const toMin = v => { const n = num(v); return Math.round(n * FAC() + (n >= 0 ? 1e-7 : -1e-7)); }; // بالبيسة (أعداد صحيحة)
+const fromMin = m => m / FAC();
+const rnd = (n, d = dec()) => Math.round((n + (n >= 0 ? 1e-9 : -1e-9)) * 10 ** d) / 10 ** d;
 const money = n => num(n).toLocaleString('en-US', { minimumFractionDigits: dec(), maximumFractionDigits: dec() });
 const fq = n => num(n).toLocaleString('en-US', { maximumFractionDigits: 3 });
+const normName = s => String(s || '').toLowerCase().replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
-// ================= قاعدة البيانات على الجهاز (IndexedDB) =================
+// ================= قاعدة البيانات على الجهاز =================
 const DB = {
   db: null,
   open() {
     return new Promise((res, rej) => {
       const r = indexedDB.open('equip-quote', 1);
       r.onupgradeneeded = () => { const db = r.result; db.createObjectStore('kv'); db.createObjectStore('files'); };
-      r.onsuccess = () => { this.db = r.result; res(); };
-      r.onerror = () => rej(r.error);
+      r.onsuccess = () => { this.db = r.result; res(); }; r.onerror = () => rej(r.error);
     });
   },
   tx(store, mode, fn) {
@@ -45,77 +50,118 @@ const DB = {
 
 const DEF_COMPANY = {
   nameAr: 'شركتك لتجارة المعدات', nameEn: 'Your Equipment Trading Co.', crNo: '', vatNo: '', phone: '', email: '', website: '', address: '',
-  bank: '', logo: '', stamp: '', currency: 'ر.ع.', currencyEn: 'OMR', dec: 3, accent: '#0f3b66', prefix: 'QT'
+  bank: '', logo: '', stamp: '', currency: 'ر.ع.', currencyEn: 'OMR', dec: 3, accent: '#0f3b66', prefix: 'QT', preparedBy: '', preparedTitle: '', words: true,
+  ocrEngine: 'builtin', aiKey: '', aiModel: 'claude-sonnet-5-5'
 };
 const DEF_VARS = {
   usd: 0.385, eur: 0.42, aed: 0.1048, margin: 20, vat: 5, validity: 30,
   payment: '50% دفعة مقدمة و50% عند التسليم', delivery: 'خلال 2 - 4 أسابيع من تاريخ أمر الشراء', warranty: 'سنة واحدة ضد عيوب التصنيع', notes: ''
 };
+const DAY_FIELDS = [['usd', 'الدولار'], ['eur', 'اليورو'], ['aed', 'الدرهم'], ['margin', 'الهامش %'], ['vat', 'الضريبة %']];
 const STATUSES = { new: ['جديد', 'b-new'], sent: ['تم الإرسال', 'b-sent'], won: ['مقبول', 'b-ok'], lost: ['مرفوض', 'b-no'] };
-const KEYS = ['company', 'months', 'items', 'quotes', 'counters', 'draft', 'imports'];
-let S = { company: { ...DEF_COMPANY }, months: {}, items: [], quotes: [], counters: {}, draft: null, imports: [] };
-const UI = { view: 'home', arcMonth: 'all', arcQ: '', arcSt: 'all', itemQ: '', setTab: 'company', monthEdit: null, imp: null, impTab: 'view' };
+const KEYS = ['company', 'months', 'days', 'items', 'quotes', 'counters', 'draft', 'imports', 'customers'];
+const fresh = () => ({ company: { ...DEF_COMPANY }, months: {}, days: {}, items: [], quotes: [], counters: {}, draft: null, imports: [], customers: [] });
+let S = fresh();
+const UI = { view: 'home', arcMonth: 'all', arcQ: '', arcSt: 'all', itemQ: '', custQ: '', setTab: 'company', monthEdit: null, imp: null, impTab: 'review' };
 
 async function load() {
-  for (const k of KEYS) { const v = await DB.get('kv', k); if (v !== undefined) S[k] = v; }
+  for (const k of KEYS) { const v = await DB.get('kv', k); if (v !== undefined && v !== null) S[k] = v; }
   S.company = { ...DEF_COMPANY, ...S.company };
+  for (const k of ['days', 'customers', 'imports', 'items', 'quotes']) if (!S[k]) S[k] = Array.isArray(fresh()[k]) ? [] : {};
 }
 function save(...keys) { return Promise.all(keys.map(k => DB.put('kv', k, S[k]))).catch(e => toast('تعذر الحفظ: ' + e.message)); }
-let draftTimer; const saveDraftSoon = () => { clearTimeout(draftTimer); draftTimer = setTimeout(() => save('draft'), 400); };
+let draftTimer; const saveDraftSoon = () => { clearTimeout(draftTimer); draftTimer = setTimeout(() => save('draft'), 350); };
 
-// ================= متغيرات الشهر =================
+// ================= متغيرات الشهر والأيام =================
 function monthVars(k) {
   if (S.months[k]) return S.months[k];
   const keys = Object.keys(S.months).sort();
   const prev = keys.filter(x => x < k).pop() || keys[0];
-  const v = { ...(prev ? S.months[prev] : DEF_VARS), copiedFrom: prev || null, reviewed: false };
+  // الشهر الجديد يبدأ بآخر قيم فعّالة في الشهر السابق (بما فيها تغييرات الأيام)
+  const base = prev ? endOfMonthVars(prev) : { ...DEF_VARS };
+  const v = { ...base, copiedFrom: prev || null, reviewed: false };
+  delete v._from; delete v._mk;
   S.months[k] = v; save('months');
   return v;
 }
-const rate = (cur, v) => ({ OMR: 1, USD: num(v.usd), EUR: num(v.eur), AED: num(v.aed) }[cur || 'OMR'] ?? 1);
-const costOMR = (it, v) => num(it.cost) * rate(it.currency, v);
-const sellPrice = (it, v) => rnd(costOMR(it, v) * (1 + num(v.margin) / 100));
-
-function nextNumber(k) {
-  const seq = (S.counters[k] || 0) + 1;
-  return `${S.company.prefix || 'QT'}-${k.slice(2, 4)}${k.slice(5, 7)}-${String(seq).padStart(3, '0')}`;
+function endOfMonthVars(mk) { return effVars(mk + '-31', true); }
+function dayChanges(mk) { return Object.keys(S.days || {}).filter(d => d.slice(0, 7) === mk).sort(); }
+// المتغيرات الفعّالة في تاريخ محدد = متغيرات الشهر + تغييرات الأيام حتى هذا التاريخ
+function effVars(date, noCreate) {
+  date = date || todayISO(); const mk = mkey(date);
+  const base = noCreate && !S.months[mk] ? { ...DEF_VARS } : monthVars(mk);
+  const v = { ...base }; let from = null;
+  for (const d of dayChanges(mk).filter(d => d <= date)) {
+    for (const [f] of DAY_FIELDS) { const x = S.days[d][f]; if (x !== '' && x != null && isFinite(num(x))) v[f] = num(x); }
+    from = d;
+  }
+  v._from = from; v._mk = mk; return v;
 }
+const rate = (cur, v) => ({ OMR: 1, USD: num(v.usd), EUR: num(v.eur), AED: num(v.aed) }[cur || 'OMR'] ?? 1);
+// سعر الصنف في تاريخ محدد (سجل أسعار حسب الأيام)
+function priceAt(it, date) {
+  const ps = (it.prices || []).filter(p => p.from && p.from <= date).sort((a, b) => a.from < b.from ? -1 : 1);
+  const p = ps[ps.length - 1];
+  return p ? { cost: num(p.cost), currency: p.currency || it.currency || 'OMR', sell: p.sell, from: p.from } : { cost: num(it.cost), currency: it.currency || 'OMR', sell: it.sell, from: null };
+}
+const costOMR = (it, date, v) => { const p = priceAt(it, date); return p.cost * rate(p.currency, v || effVars(date)); };
+function sellPrice(it, date) {
+  const p = priceAt(it, date);
+  if (p.sell !== '' && p.sell != null && num(p.sell) > 0) return rnd(num(p.sell));
+  const v = effVars(date); return rnd(p.cost * rate(p.currency, v) * (1 + num(v.margin) / 100));
+}
+function nextNumber(k) { const seq = (S.counters[k] || 0) + 1; return `${S.company.prefix || 'QT'}-${k.slice(2, 4)}${k.slice(5, 7)}-${String(seq).padStart(3, '0')}`; }
 
-// ================= الحسابات =================
+// ================= الحسابات (أعداد صحيحة بالوحدة الصغرى = صفر أخطاء تقريب) =================
 function calc(q, vat) {
-  let sub = 0;
-  const lines = q.lines.map(l => {
-    const gross = num(l.qty) * num(l.price); const discAmt = gross * num(l.disc) / 100; const net = gross - discAmt;
-    sub += net; return { ...l, gross: rnd(gross), discAmt: rnd(discAmt), net: rnd(net) };
+  let subM = 0;
+  const lines = (q.lines || []).map(l => {
+    const pM = toMin(l.price); const grossM = Math.round(num(l.qty) * pM);
+    const discM = Math.round(grossM * num(l.disc) / 100); const netM = grossM - discM; subM += netM;
+    return { ...l, price: fromMin(pM), gross: fromMin(grossM), discAmt: fromMin(discM), net: fromMin(netM), _netM: netM };
   });
-  sub = rnd(sub);
-  const extra = rnd(Math.min(num(q.extraDisc), sub));
-  const taxable = rnd(sub - extra);
-  const vatAmt = rnd(taxable * num(vat) / 100);
-  return { lines, sub, extra, taxable, vat: num(vat), vatAmt, total: rnd(taxable + vatAmt) };
+  const extraM = Math.max(0, Math.min(toMin(q.extraDisc), subM)); const taxM = subM - extraM;
+  const vatM = Math.round(taxM * num(vat) / 100); const totM = taxM + vatM;
+  return { lines, sub: fromMin(subM), extra: fromMin(extraM), taxable: fromMin(taxM), vat: num(vat), vatAmt: fromMin(vatM), total: fromMin(totM), m: { subM, extraM, taxM, vatM, totM } };
+}
+// تحقق مزدوج مستقل: إعادة الحساب بطريقة ثانية ومقارنة النتيجتين
+function verify(t) {
+  const errs = [];
+  const s2 = t.lines.reduce((s, l) => s + toMin(l.net), 0);
+  if (s2 !== t.m.subM) errs.push('مجموع البنود لا يطابق المجموع');
+  t.lines.forEach((l, i) => { const f = num(l.qty) * num(l.price) * (1 - num(l.disc) / 100); if (Math.abs(f - l.net) > 0.5 / FAC() + 1e-9) errs.push(`البند ${i + 1}: فرق تقريب`); });
+  if (t.m.taxM + t.m.vatM !== t.m.totM || t.m.subM - t.m.extraM !== t.m.taxM) errs.push('خطأ في تسلسل المجاميع');
+  if (Math.abs(t.taxable * t.vat / 100 - t.vatAmt) > 0.5 / FAC() + 1e-9) errs.push('خطأ في حساب الضريبة');
+  return errs;
 }
 
 function blankDraft() {
-  const d = todayISO(); const v = monthVars(mkey(d));
+  const d = todayISO(); const v = effVars(d);
   return {
-    date: d, customer: { name: '', company: '', phone: '', email: '', address: '' }, subject: '', lines: [], extraDisc: 0,
-    validity: v.validity, payment: v.payment, delivery: v.delivery, warranty: v.warranty, notes: v.notes || ''
+    date: d, customer: { name: '', company: '', attn: '', phone: '', email: '', address: '' }, custRef: '', subject: '', lines: [], extraDisc: '',
+    validity: v.validity, payment: v.payment, delivery: v.delivery, warranty: v.warranty, notes: v.notes || '', ref: ''
   };
 }
+const draftEmpty = d => !d || (!d.lines.length && !d.customer.name && !d.customer.company && !d.subject);
 
 // ================= أدوات الواجهة =================
-function toast(m, ms = 2200) { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('on'), ms); }
+function toast(m, ms = 2400) { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('on'), ms); }
 function modal(html) { $('#modalBody').innerHTML = html; $('#modal').classList.remove('hidden'); $('#modalBody').scrollTop = 0; }
 function closeModal() { $('#modal').classList.add('hidden'); $('#modalBody').innerHTML = ''; }
-$('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
+$('#modal').addEventListener('click', e => { if (e.target.id === 'modal' && !$('#modal').dataset.lock) closeModal(); });
 function ask(msg, okText = 'تأكيد', danger = false) {
   return new Promise(res => {
     modal(`<h2>${esc(msg)}</h2><div class="row"><button class="btn ${danger ? 'bad' : 'p'} sp" id="aOk">${okText}</button><button class="btn o sp" id="aNo">إلغاء</button></div>`);
     $('#aOk').onclick = () => { closeModal(); res(true); }; $('#aNo').onclick = () => { closeModal(); res(false); };
   });
 }
+function progress(title, sub = '', pct = null) {
+  $('#modal').dataset.lock = '1';
+  modal(`<div style="text-align:center;padding:14px 4px"><div class="spin" style="width:38px;height:38px;border-width:4px"></div><h2 style="margin-top:14px">${esc(title)}</h2>
+   <div class="muted">${esc(sub)}</div>${pct != null ? `<div style="background:#e3e8ef;border-radius:9px;height:10px;margin-top:14px;overflow:hidden"><div style="height:100%;width:${Math.round(pct * 100)}%;background:linear-gradient(90deg,#163a5f,#c9a24a);transition:width .3s"></div></div><div class="muted small" style="margin-top:6px">${Math.round(pct * 100)}%</div>` : ''}</div>`);
+}
+const unlock = () => { delete $('#modal').dataset.lock; };
 const statusBadge = s => { const [t, c] = STATUSES[s] || STATUSES.new; return `<span class="badge ${c}">${t}</span>`; };
-const getPath = (o, p) => p.split('.').reduce((a, k) => a?.[k], o);
 const setPath = (o, p, v) => { const ks = p.split('.'); const last = ks.pop(); ks.reduce((a, k) => a[k], o)[last] = v; };
 function readImage(file, max = 500) {
   return new Promise(res => {
@@ -128,6 +174,7 @@ function readImage(file, max = 500) {
     }; r.readAsDataURL(file);
   });
 }
+const fileToDataURL = f => new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(f); });
 function download(blob, name) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
@@ -136,49 +183,49 @@ function download(blob, name) {
 // ================= التنقل =================
 function go(v) { UI.view = v; render(); window.scrollTo(0, 0); }
 $('#tabs').addEventListener('click', e => { const b = e.target.closest('[data-go]'); if (b) go(b.dataset.go); });
-
 function render() {
-  const k = mkey();
-  $('#hdMonth').textContent = monthLabel(k);
+  const v = effVars();
+  $('#hdMonth').textContent = monthLabel(mkey());
   $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.go === UI.view || (UI.view === 'impdoc' && b.dataset.go === 'import')));
   const V = { home: vHome, new: vNew, archive: vArchive, import: vImport, impdoc: vImpDoc, settings: vSettings }[UI.view] || vHome;
-  $('#view').innerHTML = V();
+  const view = $('#view'); view.oninput = view.onclick = view.onchange = null;
+  view.innerHTML = V();
   ({ new: bindNew, archive: bindArchive, import: bindImport, impdoc: bindImpDoc, settings: bindSettings, home: bindHome }[UI.view] || (() => { }))();
 }
 
 // ================= الرئيسية =================
 function vHome() {
-  const k = mkey(); const v = monthVars(k);
+  const k = mkey(); const mv = monthVars(k); const v = effVars();
   const mq = S.quotes.filter(q => mkey(q.date) === k);
   const sum = a => a.reduce((s, q) => s + num(q.totals.total), 0);
   const won = mq.filter(q => q.status === 'won');
   const months = [...new Set(S.quotes.map(q => mkey(q.date)))].sort().reverse().slice(0, 6);
-  const draftN = S.draft?.lines?.length || S.draft?.customer?.name;
   return `
-  ${!v.reviewed ? `<div class="banner warn">⚠️ <div class="sp">متغيرات شهر <b>${monthLabel(k)}</b> ${v.copiedFrom ? `منسوخة من ${monthLabel(v.copiedFrom)}` : 'افتراضية'} — راجعها قبل إصدار العروض.</div><button class="btn sm g" data-act="vars">مراجعة</button></div>` : ''}
+  ${!mv.reviewed ? `<div class="banner warn">⚠️ <div class="sp">متغيرات <b>${monthLabel(k)}</b> ${mv.copiedFrom ? `منسوخة من ${monthLabel(mv.copiedFrom)}` : 'افتراضية'} — راجعها قبل إصدار العروض.</div><button class="btn sm g" data-act="vars">مراجعة</button></div>` : ''}
   <div class="stats">
     <div class="stat"><span>عروض ${MONTHS[+k.slice(5) - 1]}</span><b>${mq.length}</b></div>
     <div class="stat"><span>قيمة العروض</span><b class="num">${money(sum(mq))}</b></div>
     <div class="stat"><span>المقبولة</span><b class="num">${money(sum(won))}</b></div>
   </div>
   <div class="card" style="margin-top:12px">
-    <h3>📅 متغيرات الشهر الحالي <span class="n">${monthLabel(k)}</span></h3>
+    <h3>📅 المتغيرات الفعّالة اليوم <span class="n">${fmtDate(todayISO())}</span></h3>
+    ${v._from ? `<div class="banner info small">يسري تغيير يوم ${fmtDate(v._from)} على هذا الشهر</div>` : ''}
     <div class="grid g3 small">
       <div>هامش الربح<br><b class="num">${num(v.margin)}%</b></div>
-      <div>ضريبة القيمة المضافة<br><b class="num">${num(v.vat)}%</b></div>
-      <div>سعر الدولار<br><b class="num">${num(v.usd)}</b></div>
-      <div>سعر اليورو<br><b class="num">${num(v.eur)}</b></div>
-      <div>سعر الدرهم<br><b class="num">${num(v.aed)}</b></div>
+      <div>الضريبة<br><b class="num">${num(v.vat)}%</b></div>
       <div>صلاحية العرض<br><b>${num(v.validity)} يوم</b></div>
+      <div>الدولار<br><b class="num">${num(v.usd)}</b></div>
+      <div>اليورو<br><b class="num">${num(v.eur)}</b></div>
+      <div>الدرهم<br><b class="num">${num(v.aed)}</b></div>
     </div>
-    <div class="row" style="margin-top:10px"><button class="btn sm o" data-act="vars">تعديل متغيرات الشهر</button></div>
+    <div class="row" style="margin-top:10px"><button class="btn sm o" data-act="vars">متغيرات الشهر والأيام</button></div>
   </div>
   <div class="grid g2">
-    <button class="btn p block" data-act="new">＋ كوتيشن جديد${draftN ? ' (مسودة)' : ''}</button>
-    <button class="btn g block" data-act="import">⤓ استيراد PDF</button>
+    <button class="btn p block" data-act="new">＋ كوتيشن جديد${!draftEmpty(S.draft) ? ' (مسودة)' : ''}</button>
+    <button class="btn g block" data-act="import">⤓ استيراد مستند</button>
   </div>
   <div class="card" style="margin-top:12px">
-    <h3>🧾 آخر العروض <span class="n">${S.quotes.length} عرض</span></h3>
+    <h3>🧾 آخر العروض <span class="n">${S.quotes.length} عرض · ${S.customers.length} عميل</span></h3>
     <div class="list">${S.quotes.slice().reverse().slice(0, 6).map(qItem).join('') || '<div class="muted">لا توجد عروض بعد. ابدأ بإنشاء أول كوتيشن.</div>'}</div>
   </div>
   ${months.length ? `<div class="card"><h3>📊 ملخص الأشهر</h3><div class="list">${months.map(m => {
@@ -205,24 +252,32 @@ const credit = () => `<div class="credit"><span class="goldtext">DESIGNED BY WAI
 // ================= كوتيشن جديد =================
 function vNew() {
   if (!S.draft) { S.draft = blankDraft(); save('draft'); }
-  const d = S.draft; const k = mkey(d.date); const v = monthVars(k);
+  const d = S.draft;
+  if (draftEmpty(d) && d.date !== todayISO()) { S.draft = blankDraft(); save('draft'); return vNew(); } // التاريخ تلقائياً
+  const k = mkey(d.date); const v = effVars(d.date); const mv = monthVars(k);
   const t = calc(d, v.vat);
+  const c = d.customer;
   return `
-  <div class="banner info" style="display:block"><div class="row"><span>رقم العرض التالي</span><b class="num sp" style="text-align:left;font-size:16px">${nextNumber(k)}</b></div><div class="small">متغيرات ${monthLabel(k)}: هامش ${num(v.margin)}% · ضريبة ${num(v.vat)}%</div></div>
-  ${!v.reviewed ? `<div class="banner warn">⚠️ متغيرات ${monthLabel(k)} لم تُراجع بعد.</div>` : ''}
-  <div class="card"><h3>👤 بيانات العميل</h3>
+  <div class="banner info" style="display:block"><div class="row"><span>رقم العرض التالي</span><b class="num sp" style="text-align:left;font-size:16px">${nextNumber(k)}</b></div>
+   <div class="small">متغيرات ${fmtDate(d.date)}: هامش ${num(v.margin)}% · ضريبة ${num(v.vat)}% · دولار ${num(v.usd)}${v._from ? ` <span class="badge b-warn">تغيير يوم ${fmtDate(v._from)}</span>` : ''}</div></div>
+  ${!mv.reviewed ? `<div class="banner warn">⚠️ متغيرات ${monthLabel(k)} لم تُراجع بعد.</div>` : ''}
+  ${d.ref ? `<div class="banner info small">📎 ${esc(d.ref)}</div>` : ''}
+  <div class="card"><h3>👤 بيانات العميل <button class="btn sm o" data-act="cust" style="margin-inline-start:auto">👥 العملاء المحفوظون (${S.customers.length})</button></h3>
+    <datalist id="custList">${S.customers.map(x => `<option value="${esc(x.name)}">${esc(x.company || '')}</option>`).join('')}</datalist>
     <div class="grid g2">
-      <div><label>اسم العميل *</label><input data-f="customer.name" value="${esc(d.customer.name)}" placeholder="الاسم"></div>
-      <div><label>الشركة / الجهة</label><input data-f="customer.company" value="${esc(d.customer.company)}"></div>
-      <div><label>الهاتف</label><input data-f="customer.phone" inputmode="tel" value="${esc(d.customer.phone)}"></div>
-      <div><label>البريد الإلكتروني</label><input data-f="customer.email" inputmode="email" value="${esc(d.customer.email)}"></div>
+      <div><label>اسم العميل *</label><input data-f="customer.name" list="custList" autocomplete="off" value="${esc(c.name)}" placeholder="اكتب أو اختر"></div>
+      <div><label>الشركة / الجهة</label><input data-f="customer.company" value="${esc(c.company)}"></div>
+      <div><label>عناية (الشخص المسؤول)</label><input data-f="customer.attn" value="${esc(c.attn)}"></div>
+      <div><label>الهاتف</label><input data-f="customer.phone" inputmode="tel" value="${esc(c.phone)}"></div>
+      <div><label>البريد الإلكتروني</label><input data-f="customer.email" inputmode="email" dir="auto" value="${esc(c.email)}"></div>
+      <div><label>العنوان</label><input data-f="customer.address" value="${esc(c.address)}"></div>
     </div>
-    <div style="margin-top:10px"><label>العنوان</label><input data-f="customer.address" value="${esc(d.customer.address)}"></div>
   </div>
   <div class="card"><h3>🗂️ تفاصيل العرض</h3>
     <div class="grid g3">
       <div><label>التاريخ</label><input type="date" id="qDate" value="${d.date}"></div>
       <div><label>الصلاحية (يوم)</label><input data-f="validity" inputmode="numeric" value="${esc(d.validity)}"></div>
+      <div><label>مرجع العميل</label><input data-f="custRef" dir="auto" value="${esc(d.custRef)}" placeholder="RFQ / رقم الطلب"></div>
       <div style="grid-column:1/-1"><label>الموضوع</label><input data-f="subject" value="${esc(d.subject)}" placeholder="مثال: توريد مولدات كهربائية"></div>
     </div>
   </div>
@@ -243,8 +298,9 @@ function vNew() {
   <button class="btn o block" data-act="clear" style="margin-top:8px">تفريغ النموذج</button>`;
 }
 function lineCard(l, i, c) {
+  const it = l.itemId && S.items.find(x => x.id === l.itemId);
   return `<div class="line" data-i="${i}">
-    <div class="hd"><span class="idx">${i + 1}</span><span class="muted small">${l.itemId ? 'من القائمة' : 'بند يدوي'}</span><span class="net num" data-net="${i}">${money(c?.net)}</span><button class="x" data-del="${i}">×</button></div>
+    <div class="hd"><span class="idx">${i + 1}</span><span class="muted small">${it ? (l.manual ? 'سعر معدّل يدوياً' : 'سعر القائمة') : 'بند يدوي'}${l.code ? ' · ' + esc(l.code) : ''}</span><span class="net num" data-net="${i}">${money(c?.net)}</span><button class="x" data-del="${i}">×</button></div>
     <div class="grid">
       <div><label>الوصف *</label><input data-l="${i}" data-k="desc" dir="auto" value="${esc(l.desc)}"></div>
       <div class="grid g2"><div><label>الموديل / الماركة</label><input data-l="${i}" data-k="model" dir="auto" value="${esc(l.model)}"></div><div><label>الوحدة</label><input data-l="${i}" data-k="unit" value="${esc(l.unit)}"></div></div>
@@ -253,6 +309,7 @@ function lineCard(l, i, c) {
         <div><label>سعر الوحدة</label><input data-l="${i}" data-k="price" inputmode="decimal" value="${esc(l.price)}"></div>
         <div><label>خصم %</label><input data-l="${i}" data-k="disc" inputmode="decimal" value="${esc(l.disc)}"></div>
       </div>
+      ${it && l.manual ? `<button class="btn sm o" data-reprice="${i}">↺ إرجاع سعر القائمة (${money(sellPrice(it, S.draft.date))})</button>` : ''}
     </div></div>`;
 }
 function totalsHtml(t) {
@@ -263,48 +320,77 @@ function totalsHtml(t) {
   <div class="tr"><span>الإجمالي</span><b class="num">${money(t.total)} ${esc(C.currency)}</b></div>`;
 }
 function refreshTotals() {
-  const d = S.draft; const t = calc(d, monthVars(mkey(d.date)).vat);
+  const d = S.draft; const t = calc(d, effVars(d.date).vat);
   t.lines.forEach((l, i) => { const e = $(`[data-net="${i}"]`); if (e) e.textContent = money(l.net); });
   const tr = $$('#tots .tr');
   tr[0].querySelector('b').textContent = money(t.sub);
   tr[2].querySelector('b').textContent = money(t.vatAmt);
   tr[3].querySelector('b').textContent = `${money(t.total)} ${S.company.currency}`;
 }
+function repriceDraft(all) {
+  const d = S.draft; const v = effVars(d.date);
+  d.lines.forEach(l => { const it = S.items.find(x => x.id === l.itemId); if (it && (all || !l.manual)) { l.price = sellPrice(it, d.date); l.cost = rnd(costOMR(it, d.date, v)); l.manual = false; } });
+}
+function fillCustomer(c) {
+  Object.assign(S.draft.customer, { name: c.name || '', company: c.company || '', attn: c.attn || '', phone: c.phone || '', email: c.email || '', address: c.address || '' });
+  save('draft'); render(); toast('تم تعبئة بيانات العميل');
+}
 function bindNew() {
   const view = $('#view');
   view.oninput = e => {
     const el = e.target;
-    if (el.dataset.f) setPath(S.draft, el.dataset.f, el.value);
-    else if (el.dataset.l != null) { S.draft.lines[+el.dataset.l][el.dataset.k] = el.value; if (['qty', 'price', 'disc'].includes(el.dataset.k)) refreshTotals(); }
-    else if (el.id === 'extraDisc') { S.draft.extraDisc = el.value; refreshTotals(); }
+    if (el.dataset.f) {
+      setPath(S.draft, el.dataset.f, el.value);
+      if (el.dataset.f === 'customer.name') { const c = S.customers.find(x => x.name === el.value); if (c && e.inputType !== 'insertText') return fillCustomer(c); }
+    } else if (el.dataset.l != null) {
+      const l = S.draft.lines[+el.dataset.l]; l[el.dataset.k] = el.value;
+      if (el.dataset.k === 'price' && l.itemId) l.manual = true;
+      if (['qty', 'price', 'disc'].includes(el.dataset.k)) refreshTotals();
+    } else if (el.id === 'extraDisc') { S.draft.extraDisc = el.value; refreshTotals(); }
     saveDraftSoon();
   };
+  view.onchange = e => {
+    const el = e.target;
+    if (el.dataset.f === 'customer.name') { const c = S.customers.find(x => x.name === el.value); if (c && !S.draft.customer.phone && !S.draft.customer.company) fillCustomer(c); }
+  };
   $('#qDate').onchange = e => {
-    const old = mkey(S.draft.date); S.draft.date = e.target.value || todayISO(); const k = mkey(S.draft.date);
-    if (k !== old) { // تطبيق متغيرات الشهر الجديد
-      const v = monthVars(k);
-      Object.assign(S.draft, { validity: v.validity, payment: v.payment, delivery: v.delivery, warranty: v.warranty });
-      S.draft.lines.forEach(l => { const it = S.items.find(x => x.id === l.itemId); if (it) { l.price = sellPrice(it, v); l.cost = rnd(costOMR(it, v)); } });
-      toast(`تم تطبيق متغيرات ${monthLabel(k)}`);
+    const old = S.draft.date; S.draft.date = e.target.value || todayISO();
+    if (old !== S.draft.date) {
+      const v = effVars(S.draft.date);
+      if (mkey(old) !== mkey(S.draft.date)) Object.assign(S.draft, { validity: v.validity, payment: v.payment, delivery: v.delivery, warranty: v.warranty });
+      repriceDraft(false);
+      toast(`تم تطبيق أسعار ومتغيرات ${fmtDate(S.draft.date)}`);
     }
     save('draft'); render();
   };
   view.onclick = async e => {
     const del = e.target.closest('[data-del]');
     if (del) { S.draft.lines.splice(+del.dataset.del, 1); save('draft'); render(); return; }
+    const rp = e.target.closest('[data-reprice]');
+    if (rp) { const l = S.draft.lines[+rp.dataset.reprice]; const it = S.items.find(x => x.id === l.itemId); l.price = sellPrice(it, S.draft.date); l.manual = false; save('draft'); render(); return; }
     const a = e.target.closest('[data-act]')?.dataset.act;
-    if (a === 'manual') { S.draft.lines.push({ id: uid(), desc: '', model: '', unit: 'حبة', qty: 1, price: 0, disc: 0, cost: 0 }); save('draft'); render(); setTimeout(() => $$('#lines .line').pop()?.querySelector('input')?.focus(), 50); }
+    if (a === 'manual') { S.draft.lines.push({ id: uid(), desc: '', model: '', unit: 'حبة', qty: 1, price: '', disc: '', cost: 0 }); save('draft'); render(); setTimeout(() => $$('#lines .line').pop()?.querySelector('input')?.focus(), 50); }
     if (a === 'pick') pickItem();
+    if (a === 'cust') pickCustomer();
     if (a === 'review') reviewQuote();
     if (a === 'clear' && await ask('تفريغ جميع بيانات النموذج؟', 'تفريغ', true)) { S.draft = blankDraft(); save('draft'); render(); }
   };
 }
+function pickCustomer() {
+  const list = q => S.customers.filter(c => !q || normName(c.name + ' ' + c.company + ' ' + c.phone).includes(normName(q))).sort((a, b) => (b.last || '').localeCompare(a.last || ''))
+    .map(c => `<div class="it" data-c="${c.id}"><div class="m"><b>${esc(c.name)}</b><span class="muted">${esc([c.company, c.phone].filter(Boolean).join(' · '))}</span></div><span class="muted small">${c.uses || 0} عرض</span></div>`).join('')
+    || '<div class="muted">لا يوجد عملاء محفوظون بعد — يُحفظ العميل تلقائياً عند حفظ أول عرض له.</div>';
+  modal(`<h2>👥 العملاء المحفوظون</h2><input id="cq" placeholder="بحث بالاسم أو الشركة أو الهاتف..."><div class="list" id="cl" style="margin-top:8px">${list('')}</div><button class="btn block" style="margin-top:12px" id="cX">إغلاق</button>`);
+  $('#cq').oninput = e => $('#cl').innerHTML = list(e.target.value);
+  $('#cX').onclick = closeModal;
+  $('#cl').onclick = e => { const c = e.target.closest('[data-c]'); if (c) { closeModal(); fillCustomer(S.customers.find(x => x.id === c.dataset.c)); } };
+}
 function pickItem() {
-  const v = monthVars(mkey(S.draft.date));
-  const list = q => S.items.filter(it => !q || (it.name + ' ' + it.model + ' ' + it.code + ' ' + it.brand).toLowerCase().includes(q.toLowerCase()))
-    .map(it => `<div class="it" data-pick="${it.id}"><div class="m"><b>${esc(it.name)}</b><span class="muted">${esc([it.code, it.brand, it.model].filter(Boolean).join(' · '))}</span></div><b class="num">${money(sellPrice(it, v))}</b></div>`).join('')
-    || `<div class="muted">لا توجد معدات${q ? ' مطابقة' : ''}. أضفها من الإعدادات ← قائمة المعدات.</div>`;
-  modal(`<h2>اختر من قائمة المعدات</h2><input id="pq" placeholder="بحث بالاسم أو الكود أو الموديل..."><div class="list" id="pl" style="margin-top:8px">${list('')}</div>
+  const date = S.draft.date;
+  const list = q => S.items.filter(it => !q || normName(it.name + ' ' + it.model + ' ' + it.code + ' ' + it.brand).includes(normName(q)))
+    .map(it => `<div class="it" data-pick="${it.id}"><div class="m"><b>${esc(it.name)}</b><span class="muted">${esc([it.code, it.brand, it.model].filter(Boolean).join(' · '))}</span></div><b class="num">${money(sellPrice(it, date))}</b></div>`).join('')
+    || `<div class="muted">لا توجد معدات${q ? ' مطابقة' : ''}. أضفها من الإعدادات ← المعدات.</div>`;
+  modal(`<h2>اختر من قائمة المعدات</h2><div class="muted small" style="margin-bottom:6px">الأسعار حسب تاريخ ${fmtDate(date)}</div><input id="pq" placeholder="بحث بالاسم أو الكود أو الموديل..."><div class="list" id="pl" style="margin-top:8px">${list('')}</div>
     <div class="row" style="margin-top:12px"><button class="btn o sp" id="pAdd">＋ صنف جديد</button><button class="btn sp" id="pClose">إغلاق</button></div>`);
   $('#pq').oninput = e => $('#pl').innerHTML = list(e.target.value);
   $('#pClose').onclick = closeModal;
@@ -312,33 +398,46 @@ function pickItem() {
   $('#pl').onclick = e => {
     const p = e.target.closest('[data-pick]'); if (!p) return;
     const it = S.items.find(x => x.id === p.dataset.pick);
-    S.draft.lines.push({ id: uid(), itemId: it.id, desc: it.name, model: [it.brand, it.model].filter(Boolean).join(' '), unit: it.unit || 'حبة', qty: 1, price: sellPrice(it, v), disc: 0, cost: rnd(costOMR(it, v)) });
+    S.draft.lines.push({ id: uid(), itemId: it.id, code: it.code || '', desc: it.name, model: [it.brand, it.model].filter(Boolean).join(' '), unit: it.unit || 'حبة', qty: 1, price: sellPrice(it, date), disc: '', cost: rnd(costOMR(it, date)) });
     save('draft'); closeModal(); render(); toast('تمت إضافة ' + it.name);
   };
 }
 
 // ======== مراجعة العمليات قبل الحفظ ========
 function reviewQuote() {
-  const d = S.draft; const k = mkey(d.date); const v = monthVars(k); const t = calc(d, v.vat);
+  const d = S.draft; const k = mkey(d.date); const v = effVars(d.date); const t = calc(d, v.vat);
   const errs = [], warns = [];
-  if (!d.customer.name.trim()) errs.push('اسم العميل مطلوب');
+  if (!String(d.customer.name).trim()) errs.push('اسم العميل مطلوب');
   if (!d.lines.length) errs.push('أضف بنداً واحداً على الأقل');
-  t.lines.forEach((l, i) => {
-    if (!String(l.desc).trim()) errs.push(`البند ${i + 1}: الوصف فارغ`);
-    if (num(l.qty) <= 0) errs.push(`البند ${i + 1}: الكمية يجب أن تكون أكبر من صفر`);
-    if (num(l.price) <= 0) warns.push(`البند ${i + 1}: السعر صفر`);
-    if (num(l.cost) > 0 && num(l.price) * (1 - num(l.disc) / 100) < num(l.cost)) warns.push(`البند ${i + 1}: السعر بعد الخصم أقل من التكلفة (${money(l.cost)})`);
-    if (num(l.disc) > 30) warns.push(`البند ${i + 1}: خصم مرتفع ${num(l.disc)}%`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d.date)) errs.push('التاريخ غير صحيح');
+  if (num(d.validity) <= 0) errs.push('مدة صلاحية العرض يجب أن تكون أكبر من صفر');
+  if (d.customer.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.customer.email)) warns.push('صيغة البريد الإلكتروني غير صحيحة');
+  const seen = {};
+  d.lines.forEach((l, i) => {
+    const n = i + 1;
+    if (!String(l.desc).trim()) errs.push(`البند ${n}: الوصف فارغ`);
+    if (!(num(l.qty) > 0)) errs.push(`البند ${n}: الكمية يجب أن تكون أكبر من صفر`);
+    if (String(l.qty).trim() && !/^\s*[\d\u0660-\u0669.,]+\s*$/.test(String(l.qty))) errs.push(`البند ${n}: الكمية تحتوي رموزاً غير رقمية`);
+    if (String(l.price).trim() && !/^\s*[\d\u0660-\u0669.,]+\s*$/.test(String(l.price))) errs.push(`البند ${n}: السعر يحتوي رموزاً غير رقمية`);
+    if (num(l.disc) < 0 || num(l.disc) >= 100) errs.push(`البند ${n}: الخصم يجب أن يكون بين 0 و 99%`);
+    if (num(l.price) <= 0) warns.push(`البند ${n}: السعر صفر`);
+    if ((String(normDigits(l.price)).split('.')[1] || '').length > dec()) warns.push(`البند ${n}: السعر يحتوي أكثر من ${dec()} خانات عشرية وسيُقرَّب إلى ${money(l.price)}`);
+    if (num(l.cost) > 0 && num(l.price) * (1 - num(l.disc) / 100) < num(l.cost)) warns.push(`البند ${n}: السعر بعد الخصم أقل من التكلفة (${money(l.cost)})`);
+    if (num(l.disc) > 30) warns.push(`البند ${n}: خصم مرتفع ${num(l.disc)}%`);
+    if (!String(l.unit || '').trim()) warns.push(`البند ${n}: الوحدة فارغة`);
     const it = S.items.find(x => x.id === l.itemId);
-    if (it && Math.abs(sellPrice(it, v) - num(l.price)) > 0.0005) warns.push(`البند ${i + 1}: السعر يختلف عن سعر القائمة لهذا الشهر (${money(sellPrice(it, v))})`);
+    if (it && Math.abs(sellPrice(it, d.date) - num(l.price)) > 0.0005) warns.push(`البند ${n}: السعر يختلف عن سعر القائمة بتاريخ ${fmtDate(d.date)} (${money(sellPrice(it, d.date))})`);
+    const key = normName(l.desc + ' ' + l.model); if (key && seen[key]) warns.push(`البند ${n}: مكرر مع البند ${seen[key]}`); else seen[key] = n;
   });
-  if (!v.reviewed) warns.push(`متغيرات ${monthLabel(k)} لم تتم مراجعتها`);
+  if (num(d.extraDisc) > t.sub) warns.push('الخصم الإضافي أكبر من المجموع');
+  if (!monthVars(k).reviewed) warns.push(`متغيرات ${monthLabel(k)} لم تتم مراجعتها`);
+  const vErr = verify(t); errs.push(...vErr);
   const cost = t.lines.reduce((s, l) => s + num(l.cost) * num(l.qty), 0);
   const profit = t.taxable - cost;
   modal(`<h2>🔍 مراجعة العمليات</h2>
    ${errs.map(e => `<div class="banner bad">✖ ${esc(e)}</div>`).join('')}
    ${warns.map(e => `<div class="banner warn">⚠ ${esc(e)}</div>`).join('')}
-   ${!errs.length && !warns.length ? '<div class="banner ok">✔ جميع العمليات صحيحة وجاهزة للحفظ</div>' : ''}
+   ${!errs.length ? `<div class="banner ok">✔ تحقق مزدوج: جميع العمليات الحسابية صحيحة ومطابقة${warns.length ? ' — راجع التنبيهات' : ''}</div>` : ''}
    <div class="card" style="padding:6px 12px">${t.lines.map((l, i) => `<div style="padding:9px 0;border-bottom:1px solid var(--line)"><div class="row"><b>${i + 1}. ${esc(l.desc)}</b><span class="sp"></span><b class="num">${money(l.net)}</b></div>
      <div class="muted small num" style="text-align:right">${fq(l.qty)} × ${money(l.price)} = ${money(l.gross)}${l.discAmt ? ` − خصم ${fq(l.disc)}% (${money(l.discAmt)})` : ''}</div></div>`).join('')}</div>
    <div class="totals" style="margin-top:12px">
@@ -348,28 +447,38 @@ function reviewQuote() {
      <div class="tr"><span>ضريبة ${t.vat}% (${money(t.taxable)} × ${t.vat}%)</span><b class="num">${money(t.vatAmt)}</b></div>
      <div class="tr"><span>الإجمالي</span><b class="num">${money(t.total)} ${esc(S.company.currency)}</b></div>
    </div>
-   ${cost > 0 ? `<div class="muted small" style="margin-top:8px">للاستخدام الداخلي فقط: التكلفة ${money(cost)} · الربح المتوقع <b class="num">${money(profit)}</b> (${t.taxable ? Math.round(profit / t.taxable * 100) : 0}%)</div>` : ''}
+   <div class="muted small" style="margin-top:8px">${esc(amountAr(t.total, S.company.currencyEn, dec()))}</div>
+   ${cost > 0 ? `<div class="muted small" style="margin-top:6px">للاستخدام الداخلي فقط: التكلفة ${money(cost)} · الربح المتوقع <b class="num">${money(profit)}</b> (${t.taxable ? Math.round(profit / t.taxable * 100) : 0}%)</div>` : ''}
    <div class="row" style="margin-top:14px"><button class="btn ok sp" id="rSave" ${errs.length ? 'disabled' : ''}>✔ اعتماد وحفظ</button><button class="btn o sp" id="rBack">رجوع للتعديل</button></div>`);
   $('#rBack').onclick = closeModal;
   $('#rSave').onclick = () => commitQuote(t, v);
+}
+function upsertCustomer(c, date) {
+  if (!String(c.name || '').trim()) return;
+  const key = normName(c.name) + '|' + normName(c.company);
+  let x = S.customers.find(y => normName(y.name) + '|' + normName(y.company) === key);
+  if (!x) { x = { id: uid(), uses: 0 }; S.customers.push(x); }
+  Object.assign(x, { name: c.name.trim(), company: c.company || '', attn: c.attn || '', phone: c.phone || '', email: c.email || '', address: c.address || '', last: date, uses: (x.uses || 0) + 1 });
 }
 async function commitQuote(t, v) {
   const d = S.draft; const k = mkey(d.date);
   S.counters[k] = (S.counters[k] || 0) + 1;
   const q = {
     id: uid(), number: `${S.company.prefix || 'QT'}-${k.slice(2, 4)}${k.slice(5, 7)}-${String(S.counters[k]).padStart(3, '0')}`,
-    ...JSON.parse(JSON.stringify(d)), lines: t.lines.map(({ gross, discAmt, ...l }) => l),
-    totals: { sub: t.sub, extra: t.extra, taxable: t.taxable, vat: t.vat, vatAmt: t.vatAmt, total: t.total },
-    vars: { margin: v.margin, vat: v.vat, usd: v.usd, eur: v.eur, aed: v.aed }, month: k, status: 'new', created: new Date().toISOString()
+    ...JSON.parse(JSON.stringify(d)), lines: t.lines.map(({ gross, discAmt, net, _netM, ...l }) => ({ ...l, qty: num(l.qty), disc: num(l.disc) })),
+    extraDisc: t.extra, totals: { sub: t.sub, extra: t.extra, taxable: t.taxable, vat: t.vat, vatAmt: t.vatAmt, total: t.total },
+    vars: { margin: v.margin, vat: v.vat, usd: v.usd, eur: v.eur, aed: v.aed, from: v._from || null }, month: k, status: 'new',
+    created: new Date().toISOString(), createdStr: nowStr(), preparedBy: S.company.preparedBy, preparedTitle: S.company.preparedTitle
   };
   S.quotes.push(q);
+  upsertCustomer(d.customer, d.date);
   S.draft = blankDraft(); // تفريغ النموذج بعد الاكتمال
-  await save('quotes', 'counters', 'draft');
+  await save('quotes', 'counters', 'draft', 'customers');
   render();
   modal(`<div style="text-align:center;padding:10px 0"><div style="font-size:46px">✅</div><h2>تم حفظ العرض</h2>
     <div class="num" style="font-size:20px;font-weight:800;color:var(--brand2)">${q.number}</div>
     <div class="muted">${esc(q.customer.name)} · ${money(q.totals.total)} ${esc(S.company.currency)}</div>
-    <div class="muted small" style="margin-top:6px">تم تفريغ النموذج لعرض جديد</div></div>
+    <div class="muted small" style="margin-top:6px">سُجّل في ${q.createdStr} · حُفظ العميل للمرات القادمة · تم تفريغ النموذج</div></div>
     <div class="grid g2" style="margin-top:12px"><button class="btn g" id="sPdf">📄 تصدير PDF</button><button class="btn o" id="sClose">إغلاق</button></div>`);
   $('#sPdf').onclick = () => exportQuote(q);
   $('#sClose').onclick = closeModal;
@@ -388,9 +497,9 @@ function vArchive() {
     <div class="list" id="aL">${qs.slice().reverse().map(qItem).join('') || '<div class="muted">لا توجد نتائج.</div>'}</div></div>`;
 }
 function filteredQuotes() {
-  const s = UI.arcQ.trim().toLowerCase();
+  const s = normName(UI.arcQ);
   return S.quotes.filter(q => (UI.arcMonth === 'all' || mkey(q.date) === UI.arcMonth) && (UI.arcSt === 'all' || q.status === UI.arcSt)
-    && (!s || (q.number + ' ' + q.customer.name + ' ' + q.customer.company + ' ' + q.subject).toLowerCase().includes(s)));
+    && (!s || normName(q.number + ' ' + q.customer.name + ' ' + q.customer.company + ' ' + q.subject).includes(s)));
 }
 function bindArchive() {
   $('#aM').onchange = e => { UI.arcMonth = e.target.value; render(); };
@@ -405,7 +514,7 @@ function quoteDetail(id) {
       <div>العميل<br><b>${esc(q.customer.name)}</b></div><div>الشركة<br><b>${esc(q.customer.company || '-')}</b></div>
       <div>التاريخ<br><b>${fmtDate(q.date)}</b></div><div>صالح حتى<br><b>${fmtDate(addDays(q.date, q.validity))}</b></div>
       <div>عدد البنود<br><b>${q.lines.length}</b></div><div>الإجمالي<br><b class="num">${money(q.totals.total)} ${esc(S.company.currency)}</b></div>
-    </div><div class="muted small" style="margin-top:8px">متغيرات ${monthLabel(q.month || mkey(q.date))}: هامش ${q.vars?.margin}% · ضريبة ${q.vars?.vat}% · دولار ${q.vars?.usd}</div></div>
+    </div><div class="muted small" style="margin-top:8px">سُجّل في ${esc(q.createdStr || fmtDate(q.date))} · متغيرات ${fmtDate(q.date)}: هامش ${q.vars?.margin}% · ضريبة ${q.vars?.vat}% · دولار ${q.vars?.usd}${q.ref ? '<br>📎 ' + esc(q.ref) : ''}</div></div>
     <label>تغيير الحالة</label>
     <div class="seg" id="dSt">${Object.entries(STATUSES).map(([k, [t]]) => `<button data-st="${k}" class="${q.status === k ? 'on' : ''}">${t}</button>`).join('')}</div>
     <div class="grid g2">
@@ -420,14 +529,13 @@ function quoteDetail(id) {
   $('#dWa').onclick = () => {
     const msg = `${S.company.nameAr}\nعرض سعر رقم ${q.number}\nالعميل: ${q.customer.name}\nالإجمالي: ${money(q.totals.total)} ${S.company.currency} (شامل الضريبة)\nصالح حتى: ${fmtDate(addDays(q.date, q.validity))}`;
     const ph = normDigits(q.customer.phone).replace(/\D/g, '');
-    window.open(`https://wa.me/${ph}?text=${encodeURIComponent(msg)}`, '_blank');
+    window.open(`https://wa.me/${ph.length === 8 ? '968' + ph : ph}?text=${encodeURIComponent(msg)}`, '_blank');
   };
-  $('#dDup').onclick = () => {
+  $('#dDup').onclick = async () => {
+    if (!draftEmpty(S.draft) && !await ask('يوجد كوتيشن غير مكتمل — استبداله؟', 'استبدال', true)) return;
     const d = blankDraft();
-    S.draft = { ...d, customer: { ...q.customer }, subject: q.subject, lines: q.lines.map(l => ({ ...l, id: uid() })), extraDisc: q.extraDisc, notes: q.notes };
-    const v = monthVars(mkey(d.date));
-    S.draft.lines.forEach(l => { const it = S.items.find(x => x.id === l.itemId); if (it) { l.price = sellPrice(it, v); l.cost = rnd(costOMR(it, v)); } });
-    save('draft'); closeModal(); go('new'); toast('تم النسخ بأسعار ومتغيرات الشهر الحالي');
+    S.draft = { ...d, customer: { ...d.customer, ...q.customer }, custRef: '', subject: q.subject, lines: q.lines.map(l => ({ ...l, id: uid() })), extraDisc: q.extraDisc || '', notes: q.notes };
+    repriceDraft(true); save('draft'); closeModal(); go('new'); toast('تم النسخ بأسعار ومتغيرات اليوم');
   };
   $('#dDel').onclick = async () => { if (await ask(`حذف العرض ${q.number} نهائياً؟`, 'حذف', true)) { S.quotes = S.quotes.filter(x => x.id !== id); save('quotes'); render(); toast('تم الحذف'); } };
   $('#dClose').onclick = closeModal;
@@ -436,37 +544,41 @@ function quoteDetail(id) {
 // ================= إنشاء PDF =================
 function quoteDoc(q) {
   const C = S.company; const t = calc(q, q.totals.vat);
-  const terms = [['صلاحية العرض', `${q.validity} يوم (حتى ${fmtDate(addDays(q.date, q.validity))})`], ['الدفع', q.payment], ['التسليم', q.delivery], ['الضمان', q.warranty], ['ملاحظات', q.notes]].filter(l => String(l[1] ?? '').trim());
+  const hasCode = t.lines.some(l => l.code);
+  const terms = [['صلاحية العرض', `${q.validity} يوماً من تاريخ العرض (حتى ${fmtDate(addDays(q.date, q.validity))})`], ['الدفع', q.payment], ['التسليم', q.delivery], ['الضمان', q.warranty], ['ملاحظات', q.notes]].filter(l => String(l[1] ?? '').trim());
+  const prep = q.preparedBy ?? C.preparedBy;
   return {
     company: C, accent: C.accent, number: q.number, title: { ar: 'عرض سعر', en: 'QUOTATION' },
-    right: { title: 'العميل / Customer', rows: [['الاسم', q.customer.name], ['الشركة', q.customer.company], ['الهاتف', q.customer.phone], ['البريد', q.customer.email], ['العنوان', q.customer.address]].filter(r => String(r[1] ?? '').trim()) },
-    left: { title: 'بيانات العرض / Details', rows: [['رقم العرض', q.number], ['التاريخ', fmtDate(q.date)], ['صالح حتى', fmtDate(addDays(q.date, q.validity))], ['الموضوع', q.subject]].filter(r => String(r[1] ?? '').trim()) },
+    right: { title: 'العميل  ·  Customer', rows: [['الاسم', q.customer.name], ['الشركة', q.customer.company], ['عناية', q.customer.attn], ['الهاتف', q.customer.phone], ['البريد', q.customer.email], ['العنوان', q.customer.address]].filter(r => String(r[1] ?? '').trim()) },
+    left: { title: 'بيانات العرض  ·  Details', rows: [['رقم العرض', q.number], ['التاريخ', fmtDate(q.date)], ['صالح حتى', fmtDate(addDays(q.date, q.validity))], ['مرجع العميل', q.custRef], ['الموضوع', q.subject], ['أعدّه', prep]].filter(r => String(r[1] ?? '').trim()) },
     columns: [
-      { ar: 'م', en: '#', w: 58, get: (r, i) => String(i + 1) },
+      { ar: 'م', en: '#', w: 54, get: (r, i) => String(i + 1) },
+      ...(hasCode ? [{ ar: 'الكود', en: 'Code', w: 120, get: r => r.code || '' }] : []),
       { ar: 'الوصف', en: 'Description', flex: true, get: r => r.desc, sub: r => r.model },
-      { ar: 'الكمية', en: 'Qty', w: 92, get: r => fq(r.qty) },
-      { ar: 'الوحدة', en: 'Unit', w: 96, get: r => r.unit || '' },
-      { ar: 'سعر الوحدة', en: 'Unit Price', w: 160, get: r => money(r.price) },
-      { ar: 'الخصم', en: 'Disc.', w: 86, get: r => num(r.disc) ? fq(r.disc) + '%' : '-' },
-      { ar: 'المبلغ', en: 'Amount', w: 170, get: r => money(r.net) },
+      { ar: 'الكمية', en: 'Qty', w: 86, get: r => fq(r.qty) },
+      { ar: 'الوحدة', en: 'Unit', w: 90, get: r => r.unit || '' },
+      { ar: 'سعر الوحدة', en: 'Unit Price', w: 150, get: r => money(r.price) },
+      { ar: 'الخصم', en: 'Disc.', w: 80, get: r => num(r.disc) ? fq(r.disc) + '%' : '-' },
+      { ar: 'المبلغ', en: 'Amount', w: 160, get: r => money(r.net) },
     ],
     rows: t.lines,
-    totals: [['المجموع  Subtotal', money(t.sub)], ...(t.extra ? [['خصم  Discount', '- ' + money(t.extra)]] : []), [`ضريبة القيمة المضافة ${t.vat}%  VAT`, money(t.vatAmt)], [`الإجمالي  Total (${C.currencyEn})`, money(t.total), true]],
-    totalsNote: `جميع المبالغ بـ ${C.currency} وتشمل ضريبة القيمة المضافة ${t.vat}%.`,
+    totals: [['المجموع  Subtotal', money(t.sub)], ...(t.extra ? [['خصم  Discount', '- ' + money(t.extra)], ['بعد الخصم  Net', money(t.taxable)]] : []), [`ضريبة القيمة المضافة ${t.vat}%  VAT`, money(t.vatAmt)], [`الإجمالي  Total (${C.currencyEn})`, money(t.total), true]],
+    totalsNote: `جميع المبالغ بـ ${C.currency}${t.vat ? ` وتشمل ضريبة القيمة المضافة ${t.vat}%` : ''}.\nعدد البنود: ${t.lines.length} · إجمالي الكميات: ${fq(t.lines.reduce((s, l) => s + num(l.qty), 0))}`,
+    words: C.words !== false ? [amountAr(t.total, C.currencyEn, dec()), amountEn(t.total, C.currencyEn, dec())] : null,
     blocks: [{ title: 'الشروط والأحكام  ·  Terms & Conditions', lines: terms }, C.bank ? { title: 'بيانات البنك  ·  Bank Details', lines: C.bank.split('\n').filter(Boolean).map(l => ['', l]) } : null],
-    signature: true,
+    signature: true, sigName: prep, sigTitle: q.preparedTitle ?? C.preparedTitle,
   };
 }
 async function exportQuote(q) { await previewDoc(quoteDoc(q), `${q.number} ${q.customer.name || ''}`.trim()); }
-
 async function previewDoc(doc, name) {
-  modal(`<h2>جاري تجهيز الملف <span class="spin"></span></h2>`);
+  progress('جاري تجهيز الملف');
   await new Promise(r => setTimeout(r, 30));
   try {
     const pages = await renderDoc(doc);
     const fname = name.replace(/[^\p{L}\p{N} ._-]/gu, '').trim() + '.pdf';
     const blob = await canvasesToPdf(pages, name);
     const imgs = pages.map(c => c.toDataURL('image/jpeg', 0.85));
+    unlock();
     modal(`<h2>📄 ${esc(fname)}</h2><div class="muted small" style="margin-bottom:8px">${pages.length} صفحة · ${(blob.size / 1024).toFixed(0)} KB</div>
       <div class="grid g3" style="margin-bottom:12px"><button class="btn g" id="pDl">⤓ تحميل PDF</button><button class="btn o" id="pSh">مشاركة</button><button class="btn o" id="pPr">طباعة</button></div>
       <div class="pdfpages">${imgs.map(s => `<img src="${s}" alt="">`).join('')}</div>
@@ -479,181 +591,349 @@ async function previewDoc(doc, name) {
     };
     $('#pPr').onclick = () => { $('#printArea').innerHTML = imgs.map(s => `<img src="${s}">`).join(''); setTimeout(() => window.print(), 300); };
     $('#pX').onclick = closeModal;
-  } catch (e) { console.error(e); modal(`<h2>تعذر إنشاء الملف</h2><div class="banner bad">${esc(e.message)}</div><button class="btn block" onclick="document.getElementById('modal').classList.add('hidden')">إغلاق</button>`); }
+  } catch (e) { console.error(e); unlock(); modal(`<h2>تعذر إنشاء الملف</h2><div class="banner bad">${esc(e.message)}</div><button class="btn block" id="eX">إغلاق</button>`); $('#eX').onclick = closeModal; }
 }
 
-// ================= استيراد PDF =================
+// ================= الاستيراد والقارئ =================
+const IMP = () => import('./importer.js');
+const KIND = { pdf: '📄 PDF', images: '📷 صور', docx: '📝 Word', text: '✍️ نص' };
 function vImport() {
-  return `<label class="drop" for="pdfIn"><b>⤓ اختر ملف PDF</b><span class="muted">عرض سعر مورد، فاتورة، قائمة أسعار... سيُحفظ في التطبيق ويُنسّق للقراءة وتُراجع عملياته الحسابية</span></label>
-   <input type="file" id="pdfIn" accept="application/pdf,.pdf" class="hidden">
-   <div class="card" style="margin-top:12px"><h3>📁 الملفات المستوردة <span class="n">${S.imports.length}</span></h3>
-   <div class="list">${S.imports.slice().reverse().map(f => `<div class="it" data-imp="${f.id}"><div class="m"><b>${esc(f.name)}</b><span class="muted">${fmtDate(f.date)} · ${f.pages || '?'} صفحة · ${f.rows?.length || 0} بند ${f.reviewed ? '· <span class="okc">تمت المراجعة</span>' : ''}</span></div><span class="badge ${f.check === 'ok' ? 'b-ok' : f.check === 'diff' ? 'b-warn' : 'b-new'}">${f.check === 'ok' ? 'مطابق' : f.check === 'diff' ? 'فروقات' : 'نص'}</span></div>`).join('') || '<div class="muted">لم يتم استيراد أي ملف بعد.</div>'}</div></div>`;
+  const C = S.company;
+  return `<div class="grid g2">
+    <label class="drop" for="inPdf"><b>📄 ملف PDF</b><span class="muted small">نصي أو ممسوح ضوئياً</span></label>
+    <label class="drop" for="inImg"><b>📷 صور / كاميرا</b><span class="muted small">مطبوع، ممسوح، أو خط يد</span></label>
+    <label class="drop" for="inDoc"><b>📝 مستند Word / نص</b><span class="muted small">DOCX · TXT · CSV</span></label>
+    <button class="drop" data-act="paste" style="font:inherit;color:inherit"><b>✍️ لصق نص</b><span class="muted small">من واتساب أو بريد</span></button>
+   </div>
+   <input type="file" id="inPdf" accept="application/pdf,.pdf" class="hidden">
+   <input type="file" id="inImg" accept="image/*" multiple class="hidden">
+   <input type="file" id="inDoc" accept=".docx,.txt,.csv,text/plain,text/csv,application/vnd.openxmlformats-officedocument.wordprocessingml.document" class="hidden">
+   <div class="banner info small" style="margin-top:12px">🔎 القارئ الحالي للصور والملفات الممسوحة: <b>${C.ocrEngine === 'ai' && C.aiKey ? 'القارئ الذكي (يقرأ خط اليد)' : 'القارئ المدمج (مطبوع وممسوح)'}</b><span class="sp"></span><button class="btn sm o" data-act="rset">تغيير</button></div>
+   <div class="card"><h3>📁 المستندات المستوردة <span class="n">${S.imports.length}</span></h3>
+   <div class="list">${S.imports.slice().reverse().map(f => `<div class="it" data-imp="${f.id}"><div class="m"><b>${esc(f.meta?.company || f.name)}</b><span class="muted">${KIND[f.kind || 'pdf']} · ${esc(f.meta?.docNo || f.name)} · ${fmtDate(f.meta?.date || f.date)} · ${f.rows?.length || 0} بند ${f.reviewed ? '· <span class="okc">مُراجَع</span>' : ''}</span></div><span class="badge ${f.check === 'ok' ? 'b-ok' : f.check === 'diff' ? 'b-warn' : 'b-new'}">${f.check === 'ok' ? 'مطابق' : f.check === 'diff' ? 'فروقات' : 'نص'}</span></div>`).join('') || '<div class="muted">لم يتم استيراد أي مستند بعد.</div>'}</div></div>`;
 }
 function bindImport() {
-  $('#pdfIn').onchange = async e => {
-    const f = e.target.files[0]; if (!f) return;
-    modal(`<h2>جاري قراءة الملف وتحليله <span class="spin"></span></h2><div class="muted">${esc(f.name)}</div>`);
-    try {
-      const buf = await f.arrayBuffer();
-      const imp = await import('./importer.js');
-      const pdf = await imp.openPdf(buf.slice(0));
-      const lines = await imp.extractLines(pdf);
-      const { rows, totals } = imp.parseLines(lines);
-      const rec = { id: uid(), name: f.name.replace(/\.pdf$/i, ''), size: f.size, date: todayISO(), pages: pdf.numPages, lines, rows: rows.map(r => ({ ...r, id: uid() })), totals, reviewed: false };
-      rec.check = checkImport(rec).ok ? 'ok' : (rows.length ? 'diff' : 'text');
-      await DB.put('files', rec.id, new Blob([buf], { type: 'application/pdf' }));
-      S.imports.push(rec); await save('imports');
-      closeModal(); UI.imp = rec.id; UI.impTab = lines.length ? 'review' : 'view'; go('impdoc');
-      toast(lines.length ? `تم استخراج ${lines.length} سطر و${rows.length} بند` : 'الملف صورة ممسوحة — يمكن عرضه فقط');
-    } catch (err) { console.error(err); modal(`<h2>تعذر فتح الملف</h2><div class="banner bad">${esc(err.message || err)}</div><button class="btn block" id="eX">إغلاق</button>`); $('#eX').onclick = closeModal; }
-    e.target.value = '';
+  const view = $('#view');
+  $('#inPdf').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) importPdf(f); };
+  $('#inImg').onchange = async e => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) prepImages(fs); };
+  $('#inDoc').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) importDoc(f); };
+  view.onclick = e => {
+    const a = e.target.closest('[data-act]')?.dataset.act;
+    if (a === 'paste') pasteText();
+    if (a === 'rset') { UI.setTab = 'reader'; go('settings'); }
+    const i = e.target.closest('[data-imp]'); if (i) { UI.imp = i.dataset.imp; UI.impTab = 'review'; go('impdoc'); }
   };
-  $('#view').onclick = e => { const i = e.target.closest('[data-imp]'); if (i) { UI.imp = i.dataset.imp; UI.impTab = 'review'; go('impdoc'); } };
+}
+function importError(err) { console.error(err); unlock(); modal(`<h2>تعذر قراءة المستند</h2><div class="banner bad">${esc(err.message || err)}</div><button class="btn block" id="eX">إغلاق</button>`); $('#eX').onclick = closeModal; }
+async function finishImport(rec, fileData) {
+  const imp = await IMP();
+  if (!rec.rows) { const p = imp.parseLines(rec.lines); rec.rows = p.rows; rec.totals = p.totals; }
+  const auto = imp.extractMeta(rec.lines);
+  rec.meta = { ...auto, ...Object.fromEntries(Object.entries(rec.meta || {}).filter(([, v]) => v)) };
+  rec.rows = rec.rows.map(r => ({ ...r, id: r.id || uid() }));
+  rec.cur = rec.meta.currency || rec.cur || 'OMR';
+  rec.check = rec.rows.length ? (checkImport(rec).ok ? 'ok' : 'diff') : 'text';
+  if (fileData !== undefined) await DB.put('files', rec.id, fileData);
+  const i = S.imports.findIndex(x => x.id === rec.id); if (i >= 0) S.imports[i] = rec; else S.imports.push(rec);
+  await save('imports');
+  unlock(); closeModal(); UI.imp = rec.id; UI.impTab = 'review'; go('impdoc');
+  toast(`تم: ${rec.lines.length} سطر · ${rec.rows.length} بند${rec.meta.company ? ' · ' + rec.meta.company : ''}`, 3200);
+}
+const newRec = (name, kind) => ({ id: uid(), name: name.replace(/\.(pdf|docx|txt|csv|jpe?g|png|heic|webp)$/i, ''), kind, date: todayISO(), created: nowStr(), pages: 1, lines: [], reviewed: false });
+async function importPdf(f) {
+  progress('جاري قراءة الملف', f.name);
+  try {
+    const imp = await IMP(); const buf = await f.arrayBuffer();
+    const pdf = await imp.openPdf(buf.slice(0));
+    const rec = newRec(f.name, 'pdf'); rec.pages = pdf.numPages;
+    rec.lines = await imp.extractLines(pdf); rec.engine = 'text';
+    const blob = new Blob([buf], { type: 'application/pdf' });
+    if (rec.lines.length < 3) { // ملف ممسوح ضوئياً → قراءة ضوئية
+      try { await ocrInto(rec, await imp.pdfToCanvases(pdf), imp); }
+      catch (err) { toast(err.message, 5000); }
+    }
+    await finishImport(rec, blob);
+  } catch (err) { importError(err); }
+}
+async function importDoc(f) {
+  progress('جاري قراءة المستند', f.name);
+  try {
+    const imp = await IMP(); let rec;
+    if (/\.docx$/i.test(f.name)) { rec = newRec(f.name, 'docx'); rec.lines = await imp.docxToLines(await f.arrayBuffer()); }
+    else if (/\.doc$/i.test(f.name)) throw new Error('صيغة Word القديمة (.doc) غير مدعومة — احفظ الملف بصيغة .docx أو PDF');
+    else { rec = newRec(f.name, 'text'); rec.text = await f.text(); rec.lines = imp.textToLines(rec.text); }
+    rec.engine = 'text';
+    await finishImport(rec, f);
+  } catch (err) { importError(err); }
+}
+function pasteText() {
+  modal(`<h2>✍️ لصق نص</h2><div class="muted small" style="margin-bottom:8px">الصق عرض سعر أو طلب عميل (سطر لكل بند). مثال: <span class="num">مولد 60 KVA | 2 | 3150</span></div>
+   <input id="ptName" placeholder="اسم المستند (اختياري)" style="margin-bottom:8px"><textarea id="ptText" style="min-height:220px" dir="auto"></textarea>
+   <div class="row" style="margin-top:10px"><button class="btn p sp" id="ptGo">قراءة وتنظيم</button><button class="btn o sp" id="ptX">إلغاء</button></div>`);
+  $('#ptX').onclick = closeModal;
+  $('#ptGo').onclick = async () => {
+    const text = $('#ptText').value; if (!text.trim()) return toast('الصق النص أولاً');
+    const imp = await IMP(); const rec = newRec($('#ptName').value.trim() || 'نص ملصوق ' + fmtDate(todayISO()), 'text');
+    rec.text = text; rec.lines = imp.textToLines(text); rec.engine = 'text';
+    await finishImport(rec, new Blob([text], { type: 'text/plain' }));
+  };
+}
+// تجهيز الصور: تدوير + تحسين قبل القراءة
+async function prepImages(files) {
+  const imp = await IMP();
+  const items = [];
+  for (const f of files) { const url = await fileToDataURL(f); try { items.push({ f, url, img: await imp.loadImage(url), rot: 0 }); } catch { toast('تعذر فتح ' + f.name); } }
+  if (!items.length) return;
+  const C = S.company;
+  const draw = () => {
+    $('#thumbs').innerHTML = items.map((it, i) => `<div style="position:relative;background:#fff;border-radius:12px;padding:6px;border:1px solid var(--line)"><canvas data-th="${i}" style="width:100%;border-radius:8px;display:block"></canvas>
+      <div class="row" style="justify-content:center;margin-top:6px"><button class="btn sm o" data-rot="${i}" data-d="-90">⟲</button><button class="btn sm o" data-rot="${i}" data-d="90">⟳</button><button class="x" data-rm="${i}">×</button></div></div>`).join('');
+    items.forEach((it, i) => { const c = imp.prepareCanvas(it.img, it.rot, $('#enh').checked, 500); const t = $(`[data-th="${i}"]`); t.width = c.width; t.height = c.height; t.getContext('2d').drawImage(c, 0, 0); });
+  };
+  modal(`<h2>📷 تجهيز الصور (${items.length})</h2>
+    <div class="muted small" style="margin-bottom:8px">اجعل النص في وضع مستقيم باستخدام أزرار التدوير. يمكنك إضافة عدة صفحات.</div>
+    <div class="grid g2" id="thumbs"></div>
+    <label class="row" style="margin:12px 2px;color:var(--ink);font-size:14px"><input type="checkbox" id="enh" checked style="width:auto"> تحسين الصورة (إزالة الظلال وزيادة الوضوح)</label>
+    <label>محرك القراءة</label><select id="eng"><option value="builtin">القارئ المدمج — مجاني (مطبوع وممسوح)</option><option value="ai" ${C.ocrEngine === 'ai' ? 'selected' : ''}>القارئ الذكي — خط اليد ${C.aiKey ? '' : '(أدخل المفتاح في الإعدادات)'}</option></select>
+    <input id="imgName" placeholder="اسم المستند (اختياري)" style="margin-top:10px">
+    <div class="row" style="margin-top:12px"><button class="btn g sp" id="goOcr">🔎 ابدأ القراءة</button><button class="btn o sp" id="ix">إلغاء</button></div>`);
+  draw();
+  $('#enh').onchange = draw;
+  $('#thumbs').onclick = e => {
+    const r = e.target.closest('[data-rot]'); if (r) { const it = items[+r.dataset.rot]; it.rot = (it.rot + +r.dataset.d + 360) % 360; draw(); }
+    const m = e.target.closest('[data-rm]'); if (m) { items.splice(+m.dataset.rm, 1); if (!items.length) closeModal(); else draw(); }
+  };
+  $('#ix').onclick = closeModal;
+  $('#goOcr').onclick = async () => {
+    const eng = $('#eng').value, enh = $('#enh').checked;
+    const rec = newRec($('#imgName').value.trim() || items[0].f.name || 'صورة', 'images'); rec.pages = items.length; rec.rots = items.map(i => i.rot);
+    try {
+      if (eng === 'ai') {
+        progress('القارئ الذكي يقرأ المستند', 'قراءة خط اليد والجداول...');
+        const imgs = items.map(it => imp.prepareCanvas(it.img, it.rot, false, 1568).toDataURL('image/jpeg', 0.88));
+        Object.assign(rec, await imp.aiRead({ images: imgs, key: C.aiKey, model: C.aiModel })); rec.engine = 'ai';
+      } else {
+        await ocrInto(rec, items.map(it => imp.prepareCanvas(it.img, it.rot, enh, 2200)), imp);
+      }
+      await finishImport(rec, { kind: 'images', blobs: items.map(i => i.f) });
+    } catch (err) { importError(err); }
+  };
+}
+async function ocrInto(rec, canvases, imp) {
+  progress('جاري القراءة الضوئية', 'تحميل محرك القراءة...', 0);
+  const r = await imp.ocrCanvases(canvases, p => {
+    const msg = p.status === 'recognizing text' ? `قراءة الصفحة ${p.page} من ${p.pages}` : (/load|initial/.test(p.status) ? 'تحميل محرك القراءة (أول مرة فقط)...' : p.status);
+    progress('جاري القراءة الضوئية', msg, ((p.page - 1) + (p.status === 'recognizing text' ? p.p : 0)) / p.pages);
+  });
+  rec.lines = r.lines; rec.confidence = r.confidence; rec.engine = 'ocr'; rec.rows = undefined;
+}
+// إعادة القراءة لمستند محفوظ (بمحرك مختلف)
+async function reread(rec, eng) {
+  const imp = await IMP(); const C = S.company;
+  try {
+    const data = await DB.get('files', rec.id);
+    let canvases = [];
+    if (rec.kind === 'pdf') { const pdf = await imp.openPdf(await data.arrayBuffer()); canvases = await imp.pdfToCanvases(pdf, eng === 'ai' ? 1568 : 2200); }
+    else if (rec.kind === 'images') { for (let i = 0; i < data.blobs.length; i++) { const img = await imp.loadImage(await fileToDataURL(data.blobs[i])); canvases.push(imp.prepareCanvas(img, rec.rots?.[i] || 0, eng !== 'ai', eng === 'ai' ? 1568 : 2200)); } }
+    if (eng === 'ai') {
+      progress('القارئ الذكي يقرأ المستند', 'قراءة خط اليد والجداول...');
+      const text = canvases.length ? '' : rec.lines.map(l => l.cells.join(' | ')).join('\n');
+      const out = await imp.aiRead({ images: canvases.map(c => c.toDataURL('image/jpeg', 0.88)), text, key: C.aiKey, model: C.aiModel });
+      Object.assign(rec, out, { engine: 'ai', meta: out.meta });
+    } else {
+      if (!canvases.length) throw new Error('هذا المستند نصي — لا يحتاج قراءة ضوئية');
+      await ocrInto(rec, canvases, imp); rec.meta = {};
+    }
+    rec.reviewed = false;
+    await finishImport(rec);
+  } catch (err) { importError(err); }
 }
 
 function checkImport(rec) {
-  const v = monthVars(mkey());
-  const rows = rec.rows.map(r => { const comp = rnd(num(r.qty) * num(r.price)); const has = r.stated != null && r.stated !== ''; const ok = !has || Math.abs(comp - num(r.stated)) <= 0.011; return { ...r, comp, ok, has }; });
-  const sub = rnd(rows.reduce((s, r) => s + r.comp, 0));
+  const rows = rec.rows.map(r => { const comp = fromMin(Math.round(num(r.qty) * toMin(r.price))); const has = r.stated != null && r.stated !== ''; const ok = !has || Math.abs(comp - num(r.stated)) <= 0.5 / FAC() + 1e-9 + (dec() < 3 ? 0 : 0.0005); return { ...r, comp, ok, has }; });
+  const subM = rows.reduce((s, r) => s + toMin(r.comp), 0); const sub = fromMin(subM);
   const T = rec.totals || {};
   const disc = num(T.disc);
-  const vatPct = T.vatPct ?? (T.vat != null && sub ? rnd((T.vat / (sub - disc)) * 100, 2) : num(v.vat));
-  const vat = rnd((sub - disc) * vatPct / 100);
+  const vatPct = T.vatPct ?? (T.vat != null && sub - disc ? rnd((T.vat / (sub - disc)) * 100, 2) : num(effVars().vat));
+  const vat = fromMin(Math.round((subM - toMin(disc)) * vatPct / 100));
   const grand = rnd(sub - disc + (T.vat != null || T.vatPct != null ? vat : 0));
   const checks = [];
   if (T.sub != null) checks.push(['المجموع', T.sub, sub]);
+  if (T.disc != null) checks.push(['الخصم', T.disc, disc]);
   if (T.vat != null) checks.push([`الضريبة ${fq(vatPct)}%`, T.vat, vat]);
   if (T.grand != null) checks.push(['الإجمالي النهائي', T.grand, grand]);
-  const ok = rows.length > 0 && rows.every(r => r.ok) && checks.every(c => Math.abs(num(c[1]) - c[2]) <= 0.011);
-  return { rows, sub, disc, vat, vatPct, grand, checks, ok, rowsBad: rows.filter(r => !r.ok).length };
+  const tol = 0.011;
+  const ok = rows.length > 0 && rows.every(r => r.ok) && checks.every(c => Math.abs(num(c[1]) - c[2]) <= tol);
+  return { rows, sub, disc, vat, vatPct, grand, checks, ok, tol, rowsBad: rows.filter(r => !r.ok).length };
 }
-
+const META_F = [['company', 'الجهة المُصدِرة'], ['docNo', 'رقم المستند'], ['date', 'تاريخ المستند'], ['phone', 'الهاتف'], ['email', 'البريد'], ['vatNo', 'الرقم الضريبي'], ['crNo', 'السجل التجاري'], ['to', 'موجّه إلى'], ['toPhone', 'هاتف المستلم']];
 function vImpDoc() {
   const rec = S.imports.find(f => f.id === UI.imp); if (!rec) { UI.view = 'import'; return vImport(); }
-  const tab = UI.impTab;
+  const tab = UI.impTab; const M = rec.meta || {};
   let body = '';
-  if (tab === 'view') body = `<div class="row" style="margin-bottom:10px"><button class="btn sm o" data-z="-">－</button><button class="btn sm o" data-z="+">＋</button><span class="muted small sp">عرض الملف الأصلي</span></div><div class="pdfpages" id="pdfPages" style="overflow-x:auto"><div style="text-align:center;padding:30px"><span class="spin"></span></div></div>`;
-  if (tab === 'text') body = rec.lines.length ? `<div class="readable" id="rd"></div>` : `<div class="banner warn">هذا الملف صورة ممسوحة ضوئياً ولا يحتوي نصاً قابلاً للاستخراج. يمكنك عرضه في تبويب "الأصل" وإدخال البنود يدوياً في "المراجعة".</div>`;
+  if (tab === 'view') body = `<div class="row" style="margin-bottom:10px"><button class="btn sm o" data-z="-">－</button><button class="btn sm o" data-z="+">＋</button><span class="muted small sp">المستند الأصلي</span></div><div class="pdfpages" id="pdfPages" style="overflow-x:auto"><div style="text-align:center;padding:30px"><span class="spin"></span></div></div>`;
+  if (tab === 'text') body = rec.lines.length ? `<div class="readable" id="rd"></div>` : `<div class="banner warn">لم يُستخرج نص من هذا المستند. استخدم "إعادة القراءة" في تبويب المراجعة.</div>`;
   if (tab === 'review') {
     const c = checkImport(rec);
+    const eng = { text: 'نص رقمي', ocr: 'قراءة ضوئية', ai: 'القارئ الذكي' }[rec.engine] || '';
     body = `
-    ${c.ok ? '<div class="banner ok">✔ جميع العمليات الحسابية في المستند صحيحة</div>' : rec.rows.length ? `<div class="banner warn">⚠ توجد فروقات: ${c.rowsBad} بند${c.checks.filter(x => Math.abs(num(x[1]) - x[2]) > 0.011).length ? ' + فروقات في المجاميع' : ''} — راجع الخانات المظللة وعدّلها</div>` : '<div class="banner info">لم يتم التعرف على بنود تلقائياً — أضفها يدوياً.</div>'}
+    <div class="card"><h3>🏷️ بيانات المستند <span class="n">سُجّلت تلقائياً · ${esc(rec.created || fmtDate(rec.date))}</span></h3>
+      <div class="grid g2">${META_F.map(([k, l]) => `<div><label>${l}</label><input data-m="${k}" ${k === 'date' ? 'type="date"' : 'dir="auto"'} value="${esc(M[k] || '')}"></div>`).join('')}
+      <div><label>العملة</label><select id="rCur">${['OMR', 'USD', 'EUR', 'AED'].map(x => `<option ${rec.cur === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div></div>
+      <div class="muted small" style="margin-top:8px">${KIND[rec.kind || 'pdf']} · ${rec.pages} صفحة · ${eng}${rec.confidence ? ` · دقة القراءة التقديرية <b class="${rec.confidence >= 85 ? 'okc' : 'warnc'}">${rec.confidence}%</b>` : ''}</div>
+      ${rec.engine === 'ocr' && rec.confidence && rec.confidence < 85 ? '<div class="banner warn small" style="margin-top:8px">دقة القراءة منخفضة — قارن الأرقام بالأصل، أو أعد القراءة بالقارئ الذكي.</div>' : ''}
+      ${rec.kind === 'pdf' || rec.kind === 'images' ? `<div class="row" style="margin-top:8px"><button class="btn sm o" data-act="re-builtin">🔎 إعادة القراءة (المدمج)</button><button class="btn sm o" data-act="re-ai">✨ إعادة القراءة (الذكي — خط اليد)</button></div>` : `<div class="row" style="margin-top:8px"><button class="btn sm o" data-act="re-ai">✨ تنظيم بالقارئ الذكي</button></div>`}
+    </div>
+    ${c.ok ? '<div class="banner ok">✔ جميع العمليات الحسابية في المستند صحيحة</div>' : rec.rows.length ? `<div class="banner warn">⚠ توجد فروقات: ${c.rowsBad} بند${c.checks.filter(x => Math.abs(num(x[1]) - x[2]) > c.tol).length ? ' + فروقات في المجاميع' : ''} — راجع الخانات المظللة وعدّلها</div>` : '<div class="banner info">لم يتم التعرف على بنود تلقائياً — أضفها يدوياً أو أعد القراءة.</div>'}
     ${c.rows.map((r, i) => `<div class="line" style="${r.ok ? '' : 'background:#fff8e8;border-color:#f0c56b'}">
       <div class="hd"><span class="idx">${i + 1}</span><input data-r="${i}" data-k="desc" dir="auto" value="${esc(r.desc)}" style="flex:1"><button class="x" data-rdel="${i}">×</button></div>
-      <div class="grid" style="grid-template-columns:1fr 1fr">
+      <div class="grid" style="grid-template-columns:1fr 1fr 1fr">
         <div><label>الكمية</label><input data-r="${i}" data-k="qty" inputmode="decimal" value="${esc(r.qty)}"></div>
-        <div><label>سعر الوحدة</label><input data-r="${i}" data-k="price" inputmode="decimal" value="${esc(r.price)}"></div></div>
-      <div class="row small" style="margin-top:8px"><span>في المستند: <b class="num">${r.has ? money(r.stated) : '—'}</b></span><span class="sp"></span>
-        <span class="${r.ok ? 'okc' : 'badc'}">المحسوب: <span class="num">${money(r.comp)}</span> ${r.ok ? '✔ مطابق' : '✖ الفرق ' + `<span class="num">${money(num(r.stated) - r.comp)}</span>`}</span></div></div>`).join('')}
-    <button class="btn sm o" data-act="radd" style="margin-top:8px">＋ إضافة بند</button>
+        <div><label>سعر الوحدة</label><input data-r="${i}" data-k="price" inputmode="decimal" value="${esc(r.price)}"></div>
+        <div><label>في المستند</label><input data-r="${i}" data-k="stated" inputmode="decimal" value="${r.has ? esc(r.stated) : ''}" placeholder="—"></div></div>
+      <div class="row small" style="margin-top:8px"><span class="${r.ok ? 'okc' : 'badc'}">المحسوب: <span class="num">${money(r.comp)}</span> ${r.ok ? (r.has ? '✔ مطابق' : '') : '✖ الفرق ' + `<span class="num">${money(num(r.stated) - r.comp)}</span>`}</span><span class="sp"></span>${!r.ok ? `<button class="btn sm o" data-fix="${i}">اعتماد المحسوب</button>` : ''}</div></div>`).join('')}
+    <button class="btn sm o" data-act="radd" style="margin-top:2px">＋ إضافة بند</button>
     <div class="card" style="margin-top:12px"><h3>🧮 مراجعة المجاميع</h3>
       <div class="tw"><table class="t"><tr><th>البند</th><th>في المستند</th><th>المحسوب</th><th>الفرق</th></tr>
       ${rec.totals?.sub == null ? `<tr><td>مجموع البنود</td><td class="num">—</td><td class="num"><b>${money(c.sub)}</b></td><td></td></tr>` : ''}
-      ${c.checks.map(([l, a, b]) => { const df = rnd(num(a) - b); return `<tr><td>${l}</td><td class="num">${money(a)}</td><td class="num">${money(b)}</td><td class="num ${Math.abs(df) <= 0.011 ? 'okc' : 'badc'}">${Math.abs(df) <= 0.011 ? '✔' : money(df)}</td></tr>`; }).join('')}
+      ${c.checks.map(([l, a, b]) => { const df = rnd(num(a) - b); return `<tr><td>${l}</td><td class="num">${money(a)}</td><td class="num">${money(b)}</td><td class="num ${Math.abs(df) <= c.tol ? 'okc' : 'badc'}">${Math.abs(df) <= c.tol ? '✔' : money(df)}</td></tr>`; }).join('')}
       </table></div>
       ${!c.checks.length ? '<div class="muted small" style="margin-top:6px">لم يُعثر على مجاميع مكتوبة في المستند للمقارنة.</div>' : ''}
     </div>
     <div class="card"><h3>⚡ الإجراءات</h3>
       <div class="grid"><button class="btn g" data-act="rpdf">📄 تصدير المستند منسقاً PDF</button>
-      <div class="grid g2"><div><label>عملة الأسعار في المستند</label><select id="rCur">${['OMR', 'USD', 'EUR', 'AED'].map(x => `<option ${rec.cur === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
-      <div><label>عند التحويل لكوتيشن</label><select id="rMode"><option value="cost">الأسعار تكلفة مورد + هامش الشهر</option><option value="sell" ${rec.mode === 'sell' ? 'selected' : ''}>الأسعار كما هي</option></select></div></div>
+      <div><label>عند التحويل لكوتيشن</label><select id="rMode"><option value="cost">الأسعار تكلفة مورد + هامش اليوم</option><option value="sell" ${rec.mode === 'sell' ? 'selected' : ''}>الأسعار كما هي</option><option value="catalog" ${rec.mode === 'catalog' ? 'selected' : ''}>طلب عميل — أسعار من قائمة المعدات</option></select></div>
+      <label class="row" style="color:var(--ink);font-size:14px"><input type="checkbox" id="rCust" ${rec.asCustomer ? 'checked' : ''} style="width:auto"> المُرسِل عميل (طلب تسعير) — انقل بياناته كعميل</label>
       <button class="btn p" data-act="rquote">➜ تحويل إلى كوتيشن جديد</button>
-      <button class="btn o" data-act="ritems">＋ حفظ البنود في قائمة المعدات</button>
+      <button class="btn o" data-act="ritems">＋ حفظ الأسعار في قائمة المعدات (بتاريخ المستند)</button>
       <button class="btn ok" data-act="rdone">✔ اعتماد المراجعة</button>
-      <button class="btn bad" data-act="rdel">🗑 حذف الملف</button></div>
+      <button class="btn bad" data-act="rdel">🗑 حذف المستند</button></div>
     </div>`;
   }
-  return `<div class="row" style="margin-bottom:10px"><button class="btn sm o" data-act="back">→ رجوع</button><b class="sp" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(rec.name)}</b></div>
-   <div class="seg" id="iTabs"><button data-t="view" class="${tab === 'view' ? 'on' : ''}">الأصل</button><button data-t="text" class="${tab === 'text' ? 'on' : ''}">نص منسق للقراءة</button><button data-t="review" class="${tab === 'review' ? 'on' : ''}">مراجعة العمليات</button></div>${body}`;
+  return `<div class="row" style="margin-bottom:10px"><button class="btn sm o" data-act="back">→ رجوع</button><b class="sp" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(M.company || rec.name)}</b></div>
+   <div class="seg" id="iTabs"><button data-t="review" class="${tab === 'review' ? 'on' : ''}">مراجعة العمليات</button><button data-t="text" class="${tab === 'text' ? 'on' : ''}">نص منسق</button><button data-t="view" class="${tab === 'view' ? 'on' : ''}">الأصل</button></div>${body}`;
 }
 let zoom = 1;
+function matchItem(desc) {
+  const n = normName(desc); if (!n) return null;
+  return S.items.find(i => normName(i.name) === n) || S.items.find(i => { const m = normName(i.name); return m.length > 3 && (n.includes(m) || m.includes(n)); }) || null;
+}
 async function bindImpDoc() {
   const rec = S.imports.find(f => f.id === UI.imp); if (!rec) return bindImport();
   $('#iTabs').onclick = e => { const b = e.target.closest('[data-t]'); if (b) { UI.impTab = b.dataset.t; render(); } };
   const view = $('#view');
   if (UI.impTab === 'view') {
     const draw = async () => {
+      const box = $('#pdfPages');
       try {
-        const blob = await DB.get('files', rec.id); if (!blob) throw new Error('الملف غير موجود');
-        const imp = await import('./importer.js'); const pdf = await imp.openPdf(await blob.arrayBuffer());
-        await imp.renderPages(pdf, $('#pdfPages'), zoom);
-      } catch (e) { $('#pdfPages').innerHTML = `<div class="banner bad">${esc(e.message)}</div>`; }
+        const data = await DB.get('files', rec.id); if (!data) throw new Error('الملف الأصلي غير موجود');
+        const imp = await IMP();
+        if (rec.kind === 'pdf') await imp.renderPages(await imp.openPdf(await data.arrayBuffer()), box, zoom);
+        else if (rec.kind === 'images') {
+          box.innerHTML = '';
+          for (let i = 0; i < data.blobs.length; i++) { const img = await imp.loadImage(await fileToDataURL(data.blobs[i])); const c = imp.prepareCanvas(img, rec.rots?.[i] || 0, false, 1600); c.style.width = (zoom * 100) + '%'; box.appendChild(c); }
+        } else { const t = rec.kind === 'text' ? (rec.text || await data.text()) : rec.lines.map(l => l.cells.join('  |  ')).join('\n'); box.innerHTML = `<pre class="readable" dir="auto" style="white-space:pre-wrap;font-size:${14 * zoom}px">${esc(t)}</pre>`; }
+      } catch (e) { box.innerHTML = `<div class="banner bad">${esc(e.message)}</div>`; }
     };
     draw();
     view.onclick = e => { const z = e.target.closest('[data-z]'); if (z) { zoom = Math.max(.6, Math.min(3, zoom + (z.dataset.z === '+' ? .25 : -.25))); draw(); } if (e.target.closest('[data-act="back"]')) go('import'); };
     return;
   }
-  if (UI.impTab === 'text' && rec.lines.length) {
-    const imp = await import('./importer.js'); $('#rd').innerHTML = imp.readableHtml(rec.lines, esc);
-  }
+  if (UI.impTab === 'text' && rec.lines.length) { const imp = await IMP(); $('#rd').innerHTML = imp.readableHtml(rec.lines, esc); }
+  const rerender = () => { const y = window.scrollY; const f = document.activeElement; const sel = f?.dataset?.r != null ? `[data-r="${f.dataset.r}"][data-k="${f.dataset.k}"]` : null; render(); window.scrollTo(0, y); if (sel) { const el = $(sel); el?.focus(); try { el?.setSelectionRange(el.value.length, el.value.length); } catch { } } };
   view.oninput = e => {
-    const el = e.target; if (el.dataset.r == null) return;
-    rec.rows[+el.dataset.r][el.dataset.k] = el.dataset.k === 'desc' ? el.value : num(el.value);
-    clearTimeout(view._t); view._t = setTimeout(() => { rec.check = checkImport(rec).ok ? 'ok' : 'diff'; save('imports'); const y = window.scrollY; const f = document.activeElement; const sel = f?.dataset?.r != null ? `[data-r="${f.dataset.r}"][data-k="${f.dataset.k}"]` : null; render(); window.scrollTo(0, y); if (sel) $(sel)?.focus(); }, 700);
+    const el = e.target;
+    if (el.dataset.m) { rec.meta = rec.meta || {}; rec.meta[el.dataset.m] = el.value; clearTimeout(view._m); view._m = setTimeout(() => save('imports'), 400); return; }
+    if (el.dataset.r == null) return;
+    const r = rec.rows[+el.dataset.r];
+    if (el.dataset.k === 'desc') r.desc = el.value; else if (el.dataset.k === 'stated') r.stated = el.value.trim() === '' ? null : num(el.value); else r[el.dataset.k] = num(el.value);
+    clearTimeout(view._t); view._t = setTimeout(() => { rec.check = checkImport(rec).ok ? 'ok' : 'diff'; save('imports'); rerender(); }, 800);
   };
-  view.onchange = e => { if (e.target.id === 'rCur') { rec.cur = e.target.value; save('imports'); } if (e.target.id === 'rMode') { rec.mode = e.target.value; save('imports'); } };
+  view.onchange = e => {
+    if (e.target.id === 'rCur') { rec.cur = e.target.value; save('imports'); }
+    if (e.target.id === 'rMode') { rec.mode = e.target.value; save('imports'); }
+    if (e.target.id === 'rCust') { rec.asCustomer = e.target.checked; save('imports'); }
+  };
   view.onclick = async e => {
-    const d = e.target.closest('[data-rdel]'); if (d) { rec.rows.splice(+d.dataset.rdel, 1); save('imports'); render(); return; }
+    const d = e.target.closest('[data-rdel]'); if (d) { rec.rows.splice(+d.dataset.rdel, 1); save('imports'); rerender(); return; }
+    const fx = e.target.closest('[data-fix]'); if (fx) { const r = rec.rows[+fx.dataset.fix]; r.stated = fromMin(Math.round(num(r.qty) * toMin(r.price))); rec.check = checkImport(rec).ok ? 'ok' : 'diff'; save('imports'); rerender(); return; }
     const a = e.target.closest('[data-act]')?.dataset.act; if (!a) return;
-    const cur = rec.cur || 'OMR';
+    const cur = rec.cur || 'OMR'; const M = rec.meta || {};
     if (a === 'back') go('import');
-    if (a === 'radd') { rec.rows.push({ id: uid(), desc: '', qty: 1, price: 0, stated: null, unit: '' }); save('imports'); render(); }
-    if (a === 'rdone') { rec.reviewed = true; rec.check = checkImport(rec).ok ? 'ok' : 'diff'; save('imports'); toast('تم اعتماد المراجعة'); render(); }
-    if (a === 'rdel' && await ask('حذف هذا الملف من التطبيق؟', 'حذف', true)) { await DB.del('files', rec.id); S.imports = S.imports.filter(f => f.id !== rec.id); save('imports'); go('import'); }
+    if (a === 're-builtin') reread(rec, 'builtin');
+    if (a === 're-ai') { if (!S.company.aiKey) { toast('أدخل مفتاح القارئ الذكي أولاً', 3000); UI.setTab = 'reader'; go('settings'); } else reread(rec, 'ai'); }
+    if (a === 'radd') { rec.rows.push({ id: uid(), desc: '', qty: 1, price: 0, stated: null, unit: '' }); save('imports'); rerender(); }
+    if (a === 'rdone') { rec.reviewed = true; rec.check = checkImport(rec).ok ? 'ok' : 'diff'; save('imports'); toast('تم اعتماد المراجعة'); rerender(); }
+    if (a === 'rdel' && await ask('حذف هذا المستند من التطبيق؟', 'حذف', true)) { await DB.del('files', rec.id); S.imports = S.imports.filter(f => f.id !== rec.id); save('imports'); go('import'); }
     if (a === 'rpdf') reviewedPdf(rec);
     if (a === 'ritems') {
-      let n = 0;
-      for (const r of rec.rows) { if (!String(r.desc).trim()) continue; if (S.items.some(i => i.name === r.desc)) continue; S.items.push({ id: uid(), code: '', name: r.desc, brand: '', model: '', unit: r.unit || 'حبة', cost: num(r.price), currency: cur, notes: 'من ' + rec.name }); n++; }
-      save('items'); toast(n ? `تمت إضافة ${n} صنف إلى قائمة المعدات` : 'البنود موجودة مسبقاً');
+      const from = /^\d{4}-\d{2}-\d{2}$/.test(M.date || '') ? M.date : todayISO();
+      let added = 0, updated = 0;
+      for (const r of rec.rows) {
+        if (!String(r.desc).trim() || !(num(r.price) > 0)) continue;
+        const it = matchItem(r.desc);
+        if (it) { it.prices = (it.prices || []).filter(p => p.from !== from); it.prices.push({ from, cost: num(r.price), currency: cur, src: M.company || rec.name }); updated++; }
+        else { S.items.push({ id: uid(), code: '', name: r.desc, brand: '', model: '', unit: r.unit || 'حبة', cost: num(r.price), currency: cur, notes: 'من ' + (M.company || rec.name), prices: [{ from, cost: num(r.price), currency: cur, src: M.company || rec.name }] }); added++; }
+      }
+      save('items'); toast(`أصناف جديدة: ${added} · تحديث أسعار من ${fmtDate(from)}: ${updated}`, 3500);
     }
     if (a === 'rquote') {
-      if (S.draft && (S.draft.lines.length || S.draft.customer.name) && !await ask('يوجد كوتيشن غير مكتمل — استبداله؟', 'استبدال', true)) return;
-      const dft = blankDraft(); const v = monthVars(mkey(dft.date)); const mode = rec.mode || 'cost';
+      if (!draftEmpty(S.draft) && !await ask('يوجد كوتيشن غير مكتمل — استبداله؟', 'استبدال', true)) return;
+      const dft = blankDraft(); const v = effVars(dft.date); const mode = rec.mode || 'cost';
       dft.lines = rec.rows.filter(r => String(r.desc).trim()).map(r => {
+        const it = matchItem(r.desc);
+        if (mode === 'catalog' && it) return { id: uid(), itemId: it.id, code: it.code || '', desc: it.name, model: [it.brand, it.model].filter(Boolean).join(' '), unit: it.unit || r.unit || 'حبة', qty: num(r.qty) || 1, price: sellPrice(it, dft.date), disc: '', cost: rnd(costOMR(it, dft.date)) };
         const c = num(r.price) * rate(cur, v);
-        return { id: uid(), desc: r.desc, model: '', unit: r.unit || 'حبة', qty: num(r.qty) || 1, price: rnd(mode === 'cost' ? c * (1 + num(v.margin) / 100) : c), disc: 0, cost: mode === 'cost' ? rnd(c) : 0 };
+        return { id: uid(), desc: r.desc, model: '', unit: r.unit || 'حبة', qty: num(r.qty) || 1, price: mode === 'catalog' ? '' : rnd(mode === 'cost' ? c * (1 + num(v.margin) / 100) : c), disc: '', cost: mode === 'cost' ? rnd(c) : 0 };
       });
-      dft.subject = rec.name; S.draft = dft; save('draft'); go('new'); toast('تم إنشاء كوتيشن من المستند — أكمل بيانات العميل');
+      if (rec.asCustomer) { Object.assign(dft.customer, { name: M.company || '', phone: M.phone || '', email: M.email || '' }); dft.custRef = M.docNo || ''; const known = S.customers.find(x => normName(x.name) === normName(M.company)); if (known) Object.assign(dft.customer, { ...known }); }
+      dft.subject = rec.asCustomer ? (M.docNo ? `بالإشارة إلى طلبكم رقم ${M.docNo}` : '') : '';
+      dft.ref = `مصدر: ${M.company || rec.name}${M.docNo ? ' — رقم ' + M.docNo : ''}${M.date ? ' — ' + fmtDate(M.date) : ''} (داخلي، لا يظهر في PDF)`;
+      S.draft = dft; save('draft'); go('new');
+      toast(mode === 'catalog' && dft.lines.some(l => !l.price) ? 'بعض البنود غير موجودة في القائمة — أدخل أسعارها' : 'تم إنشاء كوتيشن من المستند — راجع البيانات', 3500);
     }
   };
 }
 function reviewedPdf(rec) {
-  const c = checkImport(rec); const C = S.company; const cur = rec.cur || 'OMR';
+  const c = checkImport(rec); const C = S.company; const cur = rec.cur || 'OMR'; const M = rec.meta || {};
   const doc = {
-    company: C, accent: C.accent, number: '', title: { ar: 'مستند مُراجَع', en: 'REVIEWED DOCUMENT' },
-    right: { title: 'المستند / Source', rows: [['اسم الملف', rec.name], ['عدد الصفحات', String(rec.pages)], ['عدد البنود', String(c.rows.length)]] },
-    left: { title: 'المراجعة / Review', rows: [['تاريخ المراجعة', fmtDate(todayISO())], ['النتيجة', c.ok ? 'العمليات صحيحة ✔' : `يوجد فروقات (${c.rowsBad} بند)`], ['العملة', cur]] },
+    company: C, accent: C.accent, number: M.docNo || '', title: { ar: 'مستند مُراجَع', en: 'REVIEWED DOCUMENT' },
+    right: { title: 'المستند  ·  Source', rows: [['الجهة', M.company || rec.name], ['رقم المستند', M.docNo], ['التاريخ', fmtDate(M.date)], ['الهاتف', M.phone], ['الرقم الضريبي', M.vatNo], ['موجّه إلى', M.to]].filter(r => String(r[1] ?? '').trim()) },
+    left: { title: 'المراجعة  ·  Review', rows: [['تاريخ المراجعة', fmtDate(todayISO())], ['النتيجة', c.ok ? 'العمليات صحيحة ✔' : `يوجد فروقات (${c.rowsBad} بند)`], ['العملة', cur], ['عدد البنود', String(c.rows.length)]] },
     columns: [
-      { ar: 'م', en: '#', w: 58, get: (r, i) => String(i + 1) },
+      { ar: 'م', en: '#', w: 54, get: (r, i) => String(i + 1) },
       { ar: 'الوصف', en: 'Description', flex: true, get: r => r.desc },
-      { ar: 'الكمية', en: 'Qty', w: 92, get: r => fq(r.qty) },
+      { ar: 'الكمية', en: 'Qty', w: 86, get: r => fq(r.qty) },
       { ar: 'السعر', en: 'Price', w: 150, get: r => money(r.price) },
       { ar: 'في المستند', en: 'Stated', w: 160, get: r => r.has ? money(r.stated) : '—' },
       { ar: 'المحسوب', en: 'Computed', w: 160, get: r => money(r.comp), color: r => r.ok ? '#1f7a45' : '#c62828' },
     ],
     rows: c.rows,
-    totals: [...(c.checks.some(x => x[0] === 'المجموع') ? [] : [['مجموع البنود المحسوب', money(c.sub)]]), ...c.checks.map(([l, a, b]) => [`${l} (المستند: ${money(a)})`, money(b) + (Math.abs(num(a) - b) <= 0.011 ? '  ✔' : '  ✖')]), [`الإجمالي المحسوب (${cur})`, money(c.checks.find(x => x[0] === 'الإجمالي النهائي')?.[2] ?? c.sub), true]],
+    totals: [...(c.checks.some(x => x[0] === 'المجموع') ? [] : [['مجموع البنود المحسوب', money(c.sub)]]), ...c.checks.map(([l, a, b]) => [`${l} (المستند: ${money(a)})`, money(b) + (Math.abs(num(a) - b) <= c.tol ? '  ✔' : '  ✖')]), [`الإجمالي المحسوب (${cur})`, money(c.checks.find(x => x[0] === 'الإجمالي النهائي')?.[2] ?? c.grand), true]],
     totalsNote: c.ok ? 'تمت مراجعة جميع العمليات الحسابية وهي مطابقة.' : 'الأرقام باللون الأحمر لا تطابق ما ورد في المستند الأصلي.',
-    blocks: [{ title: 'ملاحظات المراجعة', lines: c.rows.filter(r => !r.ok).map((r, i) => ['', `${r.desc}: المستند ${money(r.stated)} — الصحيح ${money(r.comp)} (الفرق ${money(num(r.stated) - r.comp)})`]) }],
+    blocks: [{ title: 'ملاحظات المراجعة', lines: c.rows.filter(r => !r.ok).map(r => ['', `${r.desc}: المستند ${money(r.stated)} — الصحيح ${money(r.comp)} (الفرق ${money(num(r.stated) - r.comp)})`]) }],
     signature: false,
   };
-  previewDoc(doc, `مراجعة ${rec.name}`);
+  previewDoc(doc, `مراجعة ${M.company || rec.name}`);
 }
 
 // ================= الإعدادات =================
 function vSettings() {
   const tab = UI.setTab;
-  const tabs = [['company', 'الشركة'], ['months', 'متغيرات الأشهر'], ['items', 'المعدات'], ['backup', 'نسخ احتياطي']];
+  const tabs = [['company', 'الشركة'], ['months', 'الأشهر والأيام'], ['items', 'المعدات'], ['customers', 'العملاء'], ['reader', 'القارئ'], ['backup', 'نسخ احتياطي']];
   let body = '';
+  const C = S.company;
   if (tab === 'company') {
-    const C = S.company; const f = (k, l, t = 'text', ex = '') => `<div><label>${l}</label><input data-c="${k}" type="${t}" value="${esc(C[k])}" ${ex}></div>`;
-    body = `<div class="card"><h3>🏢 بيانات الشركة (تظهر في PDF)</h3><div class="grid g2">
-      ${f('nameAr', 'اسم الشركة بالعربي')}${f('nameEn', 'اسم الشركة بالإنجليزي')}${f('crNo', 'السجل التجاري')}${f('vatNo', 'الرقم الضريبي')}
-      ${f('phone', 'الهاتف', 'tel')}${f('email', 'البريد', 'email')}${f('website', 'الموقع')}${f('prefix', 'بادئة رقم العرض')}</div>
+    const f = (k, l, t = 'text', ex = '') => `<div><label>${l}</label><input data-c="${k}" type="${t}" value="${esc(C[k])}" ${ex}></div>`;
+    body = `<div class="card"><h3>🏢 بيانات الشركة (تظهر تلقائياً في كل عرض)</h3><div class="grid g2">
+      ${f('nameAr', 'اسم الشركة بالعربي')}${f('nameEn', 'اسم الشركة بالإنجليزي', 'text', 'dir="ltr"')}${f('crNo', 'السجل التجاري')}${f('vatNo', 'الرقم الضريبي', 'text', 'dir="ltr"')}
+      ${f('phone', 'الهاتف', 'tel')}${f('email', 'البريد', 'email', 'dir="ltr"')}${f('website', 'الموقع', 'text', 'dir="ltr"')}${f('prefix', 'بادئة رقم العرض', 'text', 'dir="ltr"')}
+      ${f('preparedBy', 'معدّ العروض (الاسم)')}${f('preparedTitle', 'المسمى الوظيفي')}</div>
       <div style="margin-top:10px"><label>العنوان</label><input data-c="address" value="${esc(C.address)}"></div>
-      <div style="margin-top:10px"><label>بيانات البنك (كل سطر منفصل)</label><textarea data-c="bank">${esc(C.bank)}</textarea></div>
-      <div class="grid g3" style="margin-top:10px">${f('currency', 'العملة (عربي)')}${f('currencyEn', 'العملة (إنجليزي)')}${f('dec', 'الخانات العشرية', 'number', 'min="0" max="3"')}</div>
-      <div class="grid g2" style="margin-top:10px"><div><label>لون التصميم في PDF</label><input data-c="accent" type="color" value="${esc(C.accent)}" style="height:44px;padding:4px"></div><div></div>
+      <div style="margin-top:10px"><label>بيانات البنك (كل سطر منفصل)</label><textarea data-c="bank" dir="auto">${esc(C.bank)}</textarea></div>
+      <div class="grid g3" style="margin-top:10px">${f('currency', 'العملة (عربي)')}<div><label>رمز العملة</label><select data-c="currencyEn">${['OMR', 'AED', 'SAR', 'USD'].map(x => `<option ${C.currencyEn === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div>${f('dec', 'الخانات العشرية', 'number', 'min="0" max="3"')}</div>
+      <label class="row" style="margin:10px 2px;color:var(--ink);font-size:14px"><input type="checkbox" data-cb="words" ${C.words !== false ? 'checked' : ''} style="width:auto"> كتابة المبلغ بالحروف (عربي وإنجليزي) في PDF</label>
+      <div class="grid g2"><div><label>لون التصميم في PDF</label><input data-c="accent" type="color" value="${esc(C.accent)}" style="height:44px;padding:4px"></div><div></div>
       <div><label>الشعار</label><div class="row">${C.logo ? `<img src="${C.logo}" style="height:44px;border-radius:8px;background:#fff">` : ''}<label class="btn sm o" style="margin:0">رفع<input type="file" accept="image/*" data-img="logo" class="hidden"></label>${C.logo ? '<button class="btn sm bad" data-rmimg="logo">حذف</button>' : ''}</div></div>
       <div><label>الختم / التوقيع</label><div class="row">${C.stamp ? `<img src="${C.stamp}" style="height:44px;border-radius:8px;background:#fff">` : ''}<label class="btn sm o" style="margin:0">رفع<input type="file" accept="image/*" data-img="stamp" class="hidden"></label>${C.stamp ? '<button class="btn sm bad" data-rmimg="stamp">حذف</button>' : ''}</div></div></div>
       <button class="btn p block" style="margin-top:12px" data-act="sample">معاينة نموذج PDF</button></div>`;
@@ -662,12 +942,13 @@ function vSettings() {
     const k = UI.monthEdit || mkey(); const v = monthVars(k);
     const f = (key, l, ex = 'inputmode="decimal"') => `<div><label>${l}</label><input data-v="${key}" value="${esc(v[key])}" ${ex}></div>`;
     const ms = Object.keys(S.months).sort().reverse();
+    const days = dayChanges(k);
     body = `<div class="card"><h3>📅 متغيرات الشهر</h3>
       <div><label>الشهر</label><input type="month" id="mPick" value="${k}"></div>
-      ${!v.reviewed ? `<div class="banner warn" style="margin-top:10px">${v.copiedFrom ? `منسوخة تلقائياً من ${monthLabel(v.copiedFrom)}` : 'قيم افتراضية'} — عدّلها ثم اضغط حفظ.</div>` : '<div class="banner ok" style="margin-top:10px">✔ تمت مراجعة متغيرات هذا الشهر</div>'}
+      ${!v.reviewed ? `<div class="banner warn" style="margin-top:10px">${v.copiedFrom ? `منسوخة تلقائياً من آخر قيم ${monthLabel(v.copiedFrom)}` : 'قيم افتراضية'} — عدّلها ثم اضغط حفظ.</div>` : '<div class="banner ok" style="margin-top:10px">✔ تمت مراجعة متغيرات هذا الشهر</div>'}
       <div class="grid g3" style="margin-top:6px">${f('margin', 'هامش الربح %')}${f('vat', 'الضريبة %')}${f('validity', 'صلاحية العرض (يوم)', 'inputmode="numeric"')}
       ${f('usd', 'سعر الدولار USD')}${f('eur', 'سعر اليورو EUR')}${f('aed', 'سعر الدرهم AED')}</div>
-      <div class="muted small" style="margin:6px 2px">أسعار الصرف = قيمة العملة الأجنبية بـ ${esc(S.company.currency)}. سعر البيع = التكلفة × سعر الصرف × (1 + الهامش).</div>
+      <div class="muted small" style="margin:6px 2px">أسعار الصرف = قيمة العملة الأجنبية بـ ${esc(C.currency)}. سعر البيع = التكلفة × سعر الصرف × (1 + الهامش).</div>
       <div class="grid" style="margin-top:8px">
         <div><label>شروط الدفع الافتراضية</label><textarea data-v="payment">${esc(v.payment)}</textarea></div>
         <div><label>مدة التسليم الافتراضية</label><textarea data-v="delivery">${esc(v.delivery)}</textarea></div>
@@ -675,14 +956,38 @@ function vSettings() {
         <div><label>ملاحظات افتراضية</label><textarea data-v="notes">${esc(v.notes)}</textarea></div>
       </div>
       <button class="btn ok block" style="margin-top:12px" data-act="msave">✔ حفظ متغيرات ${monthLabel(k)}</button></div>
-      <div class="card"><h3>الأشهر المسجلة</h3><div class="tw"><table class="t"><tr><th>الشهر</th><th>الهامش</th><th>الضريبة</th><th>الدولار</th><th>العروض</th></tr>
-      ${ms.map(m => { const x = S.months[m]; return `<tr data-m="${m}" style="cursor:pointer"><td>${monthLabel(m)} ${x.reviewed ? '' : '<span class="warnc">•</span>'}</td><td class="num">${x.margin}%</td><td class="num">${x.vat}%</td><td class="num">${x.usd}</td><td>${S.quotes.filter(q => mkey(q.date) === m).length}</td></tr>`; }).join('')}</table></div></div>`;
+      <div class="card"><h3>🗓️ تغييرات حسب الأيام <span class="n">${monthLabel(k)}</span></h3>
+        <div class="muted small" style="margin-bottom:8px">كل تغيير يسري من يومه حتى نهاية الشهر أو حتى التغيير التالي. الخانات الفارغة تبقى على قيمة الشهر.</div>
+        ${days.length ? `<div class="tw"><table class="t"><tr><th>من يوم</th>${DAY_FIELDS.map(([, l]) => `<th>${l}</th>`).join('')}<th></th></tr>
+        ${days.map(d => `<tr><td><b>${fmtDate(d)}</b>${S.days[d].note ? `<br><span class="muted small">${esc(S.days[d].note)}</span>` : ''}</td>${DAY_FIELDS.map(([f]) => `<td class="num">${S.days[d][f] !== '' && S.days[d][f] != null ? esc(S.days[d][f]) : '<span class="muted">—</span>'}</td>`).join('')}<td><button class="btn sm o" data-dedit="${d}">تعديل</button></td></tr>`).join('')}</table></div>` : '<div class="muted">لا توجد تغييرات يومية لهذا الشهر.</div>'}
+        <button class="btn p block" style="margin-top:10px" data-act="dadd">＋ تغيير من يوم محدد</button>
+      </div>
+      <div class="card"><h3>الأشهر المسجلة</h3><div class="tw"><table class="t"><tr><th>الشهر</th><th>الهامش</th><th>الضريبة</th><th>الدولار</th><th>أيام</th><th>العروض</th></tr>
+      ${ms.map(m => { const x = S.months[m]; return `<tr data-m="${m}" style="cursor:pointer"><td>${monthLabel(m)} ${x.reviewed ? '' : '<span class="warnc">•</span>'}</td><td class="num">${x.margin}%</td><td class="num">${x.vat}%</td><td class="num">${x.usd}</td><td>${dayChanges(m).length}</td><td>${S.quotes.filter(q => mkey(q.date) === m).length}</td></tr>`; }).join('')}</table></div></div>`;
   }
   if (tab === 'items') {
-    const v = monthVars(mkey()); const s = UI.itemQ.toLowerCase();
-    const its = S.items.filter(it => !s || (it.name + ' ' + it.code + ' ' + it.model + ' ' + it.brand).toLowerCase().includes(s));
+    const s = normName(UI.itemQ); const today = todayISO();
+    const its = S.items.filter(it => !s || normName(it.name + ' ' + it.code + ' ' + it.model + ' ' + it.brand).includes(s));
     body = `<div class="card"><div class="row"><input id="iQ" class="sp" placeholder="بحث في المعدات..." value="${esc(UI.itemQ)}" style="flex:1"><button class="btn p" data-act="iadd">＋ صنف</button></div></div>
-      <div class="card"><h3>⚙️ قائمة المعدات <span class="n">أسعار ${monthLabel(mkey())}</span></h3><div class="list">${its.map(it => `<div class="it" data-item="${it.id}"><div class="m"><b>${esc(it.name)}</b><span class="muted">${esc([it.code, it.brand, it.model].filter(Boolean).join(' · '))} · تكلفة <span class="num">${fq(it.cost)} ${it.currency}</span></span></div><div style="text-align:left"><b class="num">${money(sellPrice(it, v))}</b><br><span class="muted small">سعر البيع</span></div></div>`).join('') || '<div class="muted">لا توجد معدات. أضف أول صنف.</div>'}</div></div>`;
+      <div class="card"><h3>⚙️ قائمة المعدات <span class="n">أسعار اليوم ${fmtDate(today)}</span></h3><div class="list">${its.map(it => { const p = priceAt(it, today); return `<div class="it" data-item="${it.id}"><div class="m"><b>${esc(it.name)}</b><span class="muted">${esc([it.code, it.brand, it.model].filter(Boolean).join(' · '))} · تكلفة <span class="num">${fq(p.cost)} ${p.currency}</span>${p.from ? ` منذ ${fmtDate(p.from)}` : ''}${(it.prices || []).length ? ` · ${(it.prices || []).length} سعر مسجّل` : ''}</span></div><div style="text-align:left"><b class="num">${money(sellPrice(it, today))}</b><br><span class="muted small">سعر البيع</span></div></div>`; }).join('') || '<div class="muted">لا توجد معدات. أضف أول صنف.</div>'}</div></div>`;
+  }
+  if (tab === 'customers') {
+    const s = normName(UI.custQ);
+    const cs = S.customers.filter(c => !s || normName(c.name + ' ' + c.company + ' ' + c.phone).includes(s)).sort((a, b) => (b.last || '').localeCompare(a.last || ''));
+    body = `<div class="card"><div class="row"><input id="cQ" placeholder="بحث في العملاء..." value="${esc(UI.custQ)}" style="flex:1"><button class="btn p" data-act="cadd">＋ عميل</button></div></div>
+      <div class="card"><h3>👥 العملاء المحفوظون <span class="n">${S.customers.length}</span></h3><div class="muted small" style="margin-bottom:6px">يُحفظ كل عميل تلقائياً عند حفظ عرض له، ويُعبّأ تلقائياً في المرات القادمة.</div>
+      <div class="list">${cs.map(c => `<div class="it" data-cust="${c.id}"><div class="m"><b>${esc(c.name)}</b><span class="muted">${esc([c.company, c.phone].filter(Boolean).join(' · '))}</span></div><span class="muted small">${c.uses || 0} عرض${c.last ? '<br>' + fmtDate(c.last) : ''}</span></div>`).join('') || '<div class="muted">لا يوجد عملاء بعد.</div>'}</div></div>`;
+  }
+  if (tab === 'reader') {
+    body = `<div class="card"><h3>🔎 قارئ المستندات</h3>
+      <label>المحرك الافتراضي للصور والملفات الممسوحة</label>
+      <select data-c="ocrEngine"><option value="builtin" ${C.ocrEngine !== 'ai' ? 'selected' : ''}>القارئ المدمج — مجاني</option><option value="ai" ${C.ocrEngine === 'ai' ? 'selected' : ''}>القارئ الذكي — يقرأ خط اليد</option></select>
+      <div class="banner info small" style="margin-top:10px;display:block"><b>القارئ المدمج:</b> يقرأ المطبوع والممسوح ضوئياً بالعربي والإنجليزي، ويعمل على الجهاز. يحتاج إنترنت في أول استخدام فقط لتحميل المحرك (حوالي 15 ميجا). دقته ضعيفة مع خط اليد.</div>
+      <div class="banner info small" style="display:block"><b>القارئ الذكي:</b> يقرأ خط اليد والصور الصعبة ويرتب البنود والمجاميع تلقائياً. يحتاج إنترنت ومفتاح Claude API من console.anthropic.com، وتُحتسب تكلفة بسيطة لكل قراءة على حساب صاحب المفتاح.</div>
+      <label>مفتاح API (يُحفظ على هذا الجهاز فقط)</label><input data-c="aiKey" type="password" dir="ltr" value="${esc(C.aiKey)}" placeholder="sk-ant-..." autocomplete="off">
+      <label style="margin-top:10px">النموذج</label><input data-c="aiModel" dir="ltr" value="${esc(C.aiModel)}">
+      <div class="banner warn small" style="margin-top:10px">لا تشارك هذا الجهاز أو النسخة الاحتياطية مع أحد وفيها مفتاحك — المفتاح لا يُصدَّر في النسخ الاحتياطية.</div>
+      <div class="muted small">مهما كان القارئ، تبقى خطوة "مراجعة العمليات" إلزامية: كل رقم مقروء يُعاد حسابه ويُقارن قبل استخدامه.</div></div>`;
   }
   if (tab === 'backup') {
     body = `<div class="card"><h3>💾 النسخ الاحتياطي</h3><div class="muted" style="margin-bottom:10px">جميع البيانات محفوظة على هذا الجهاز فقط. صدّر نسخة احتياطية بانتظام.</div>
@@ -692,27 +997,33 @@ function vSettings() {
       ${credit()}<div class="grid g2"><a class="btn o" href="https://wa.me/96894705916" target="_blank">💬 واتساب</a><a class="btn o" href="mailto:walzainn@gmail.com">✉ البريد</a></div>
       <div class="muted small" style="text-align:center;margin-top:8px">لطلب تصميم تطبيق: walzainn@gmail.com</div></div>`;
   }
-  return `<div class="seg" id="sTabs">${tabs.map(([k, l]) => `<button data-t="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>${body}`;
+  return `<div class="seg scroll" id="sTabs">${tabs.map(([k, l]) => `<button data-t="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>${body}`;
 }
 function bindSettings() {
   $('#sTabs').onclick = e => { const b = e.target.closest('[data-t]'); if (b) { UI.setTab = b.dataset.t; render(); } };
+  $('#sTabs .on')?.scrollIntoView({ inline: 'center', block: 'nearest' });
   const view = $('#view');
+  const searchRerender = (id) => { clearTimeout(view._q); view._q = setTimeout(() => { render(); const i = $(id); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 350); };
   view.oninput = e => {
     const el = e.target;
-    if (el.dataset.c) { S.company[el.dataset.c] = el.type === 'number' ? num(el.value) : el.value; clearTimeout(view._c); view._c = setTimeout(() => save('company'), 400); }
-    if (el.id === 'iQ') { UI.itemQ = el.value; clearTimeout(view._q); view._q = setTimeout(() => { render(); const i = $('#iQ'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 350); }
+    if (el.dataset.c && el.tagName !== 'SELECT') { S.company[el.dataset.c] = el.type === 'number' ? num(el.value) : el.value; clearTimeout(view._c); view._c = setTimeout(() => save('company'), 400); }
+    if (el.id === 'iQ') { UI.itemQ = el.value; searchRerender('#iQ'); }
+    if (el.id === 'cQ') { UI.custQ = el.value; searchRerender('#cQ'); }
   };
   view.onchange = async e => {
     const el = e.target;
+    if (el.dataset.c && el.tagName === 'SELECT') { S.company[el.dataset.c] = el.value; save('company'); }
+    if (el.dataset.cb) { S.company[el.dataset.cb] = el.checked; save('company'); }
     if (el.dataset.img && el.files[0]) { S.company[el.dataset.img] = await readImage(el.files[0], el.dataset.img === 'logo' ? 500 : 400); save('company'); render(); }
     if (el.id === 'mPick' && el.value) { UI.monthEdit = el.value; render(); }
     if (el.id === 'bImp' && el.files[0]) {
       try {
         const data = JSON.parse(await el.files[0].text());
         if (!data.app || data.app !== 'equip-quote') throw new Error('الملف ليس نسخة احتياطية لهذا التطبيق');
-        if (!await ask(`استعادة النسخة (${data.quotes?.length || 0} عرض)؟ ستُستبدل البيانات الحالية.`, 'استعادة', true)) return;
+        if (!await ask(`استعادة النسخة (${data.quotes?.length || 0} عرض، ${data.customers?.length || 0} عميل)؟ ستُستبدل البيانات الحالية.`, 'استعادة', true)) return;
+        const key = S.company.aiKey;
         for (const k of KEYS) if (data[k] !== undefined) S[k] = data[k];
-        S.imports = (S.imports || []);
+        S.company = { ...DEF_COMPANY, ...S.company, aiKey: key };
         await save(...KEYS); render(); toast('تمت الاستعادة');
       } catch (err) { toast('خطأ: ' + err.message, 3500); }
     }
@@ -721,53 +1032,106 @@ function bindSettings() {
     const rm = e.target.closest('[data-rmimg]'); if (rm) { S.company[rm.dataset.rmimg] = ''; save('company'); render(); return; }
     const m = e.target.closest('[data-m]'); if (m) { UI.monthEdit = m.dataset.m; render(); window.scrollTo(0, 0); return; }
     const it = e.target.closest('[data-item]'); if (it) { itemForm(S.items.find(x => x.id === it.dataset.item), render); return; }
+    const cu = e.target.closest('[data-cust]'); if (cu) { custForm(S.customers.find(x => x.id === cu.dataset.cust)); return; }
+    const de = e.target.closest('[data-dedit]'); if (de) { dayForm(de.dataset.dedit); return; }
     const a = e.target.closest('[data-act]')?.dataset.act; if (!a) return;
     if (a === 'msave') {
       const k = UI.monthEdit || mkey(); const v = S.months[k];
       $$('[data-v]').forEach(i => { v[i.dataset.v] = ['payment', 'delivery', 'warranty', 'notes'].includes(i.dataset.v) ? i.value : num(i.value); });
       v.reviewed = true; delete v.copiedFrom; await save('months');
-      if (S.draft && mkey(S.draft.date) === k) { // تحديث المسودة بالمتغيرات الجديدة
-        S.draft.lines.forEach(l => { const it = S.items.find(x => x.id === l.itemId); if (it) { l.price = sellPrice(it, v); l.cost = rnd(costOMR(it, v)); } });
-        save('draft');
-      }
+      if (S.draft && mkey(S.draft.date) === k) { repriceDraft(false); save('draft'); }
       toast(`تم حفظ متغيرات ${monthLabel(k)}`); render();
     }
+    if (a === 'dadd') dayForm(null);
     if (a === 'iadd') itemForm(null, render);
+    if (a === 'cadd') custForm(null);
     if (a === 'sample') previewDoc(quoteDoc(sampleQuote()), 'نموذج عرض سعر');
     if (a === 'bexp') {
       const data = { app: 'equip-quote', ver: VER, exported: new Date().toISOString() }; for (const k of KEYS) data[k] = S[k];
+      data.company = { ...S.company, aiKey: '' };
       download(new Blob([JSON.stringify(data)], { type: 'application/json' }), `نسخة-كوتيشن-${todayISO()}.json`); toast('تم التصدير');
     }
-    if (a === 'wipe' && await ask('حذف جميع البيانات نهائياً من هذا الجهاز؟', 'حذف الكل', true)) {
-      await DB.clear('kv'); await DB.clear('files'); S = { company: { ...DEF_COMPANY }, months: {}, items: [], quotes: [], counters: {}, draft: null, imports: [] }; render(); toast('تم حذف البيانات');
-    }
+    if (a === 'wipe' && await ask('حذف جميع البيانات نهائياً من هذا الجهاز؟', 'حذف الكل', true)) { await DB.clear('kv'); await DB.clear('files'); S = fresh(); render(); toast('تم حذف البيانات'); }
   };
 }
+function dayForm(date) {
+  const k = UI.monthEdit || mkey(); const isNew = !date;
+  const d = date ? S.days[date] : {}; const base = monthVars(k);
+  const first = `${k}-01`;
+  const lastDay = (() => { const [y, m] = k.split('-').map(Number); return `${k}-${pad(new Date(y, m, 0).getDate())}`; })();
+  const defDate = date || (todayISO().slice(0, 7) === k ? todayISO() : first);
+  modal(`<h2>🗓️ ${isNew ? 'تغيير من يوم محدد' : 'تعديل تغيير ' + fmtDate(date)}</h2>
+    <label>يسري من تاريخ</label><input type="date" id="dDate" min="${first}" max="${lastDay}" value="${defDate}">
+    <div class="grid g3" style="margin-top:10px">${DAY_FIELDS.map(([f, l]) => `<div><label>${l}</label><input data-df="${f}" inputmode="decimal" value="${esc(d[f] ?? '')}" placeholder="${esc(base[f])}"></div>`).join('')}</div>
+    <label style="margin-top:10px">ملاحظة</label><input id="dNote" value="${esc(d.note || '')}" placeholder="مثال: ارتفاع سعر الدولار">
+    <div class="muted small" style="margin:8px 2px">الخانة الفارغة = بدون تغيير (قيمة الشهر ظاهرة بالرمادي).</div>
+    <div class="row"><button class="btn ok sp" id="dSave">حفظ</button>${isNew ? '' : '<button class="btn bad" id="dDel">حذف</button>'}<button class="btn o sp" id="dX">إلغاء</button></div>`);
+  $('#dX').onclick = closeModal;
+  $('#dSave').onclick = async () => {
+    const nd = $('#dDate').value; if (!nd || nd.slice(0, 7) !== k) return toast('اختر تاريخاً داخل ' + monthLabel(k));
+    const o = { note: $('#dNote').value.trim() }; let any = false;
+    $$('[data-df]').forEach(i => { const v = i.value.trim(); o[i.dataset.df] = v === '' ? '' : num(v); if (v !== '') any = true; });
+    if (!any) return toast('أدخل قيمة واحدة على الأقل');
+    if (date && date !== nd) delete S.days[date];
+    S.days[nd] = o; await save('days');
+    if (S.draft && mkey(S.draft.date) === k) { repriceDraft(false); save('draft'); }
+    closeModal(); render(); toast(`تم حفظ تغيير ${fmtDate(nd)}`);
+  };
+  if (!isNew) $('#dDel').onclick = async () => { delete S.days[date]; await save('days'); closeModal(); render(); toast('تم الحذف'); };
+}
+function custForm(c) {
+  const isNew = !c; c = c || { id: uid(), name: '', company: '', attn: '', phone: '', email: '', address: '', uses: 0 };
+  const F = [['name', 'الاسم *'], ['company', 'الشركة'], ['attn', 'عناية'], ['phone', 'الهاتف'], ['email', 'البريد'], ['address', 'العنوان']];
+  modal(`<h2>${isNew ? 'عميل جديد' : 'تعديل عميل'}</h2><div class="grid g2">${F.map(([k, l]) => `<div><label>${l}</label><input data-cf="${k}" dir="auto" value="${esc(c[k])}"></div>`).join('')}</div>
+    <div class="row" style="margin-top:12px"><button class="btn ok sp" id="cfS">حفظ</button>${isNew ? '' : '<button class="btn p" id="cfQ">عرض جديد له</button><button class="btn bad" id="cfD">حذف</button>'}<button class="btn o sp" id="cfX">إلغاء</button></div>`);
+  $('#cfX').onclick = closeModal;
+  $('#cfS').onclick = () => { $$('[data-cf]').forEach(i => c[i.dataset.cf] = i.value.trim()); if (!c.name) return toast('الاسم مطلوب'); if (isNew) S.customers.push(c); save('customers'); closeModal(); render(); toast('تم الحفظ'); };
+  if (!isNew) {
+    $('#cfD').onclick = async () => { if (await ask('حذف العميل ' + c.name + '؟', 'حذف', true)) { S.customers = S.customers.filter(x => x.id !== c.id); save('customers'); render(); } };
+    $('#cfQ').onclick = async () => { closeModal(); if (!draftEmpty(S.draft) && !await ask('يوجد كوتيشن غير مكتمل — استبداله؟', 'استبدال', true)) return; S.draft = blankDraft(); save('draft'); go('new'); fillCustomer(c); };
+  }
+}
 function sampleQuote() {
-  const v = monthVars(mkey());
-  const q = { number: 'QT-0000-000', date: todayISO(), validity: v.validity, subject: 'نموذج توضيحي', customer: { name: 'اسم العميل', company: 'شركة العميل', phone: '+968 9000 0000', email: '', address: 'مسقط' }, extraDisc: 0, payment: v.payment, delivery: v.delivery, warranty: v.warranty, notes: v.notes,
-    lines: [{ desc: 'مولد كهربائي ديزل 100 كيلو فولت أمبير', model: 'Perkins', unit: 'حبة', qty: 2, price: 4850, disc: 0 }, { desc: 'ضاغط هواء صناعي', model: 'Atlas Copco GA11', unit: 'حبة', qty: 1, price: 3200, disc: 5 }, { desc: 'رافعة شوكية كهربائية 3 طن', model: 'Toyota', unit: 'حبة', qty: 1, price: 9800, disc: 0 }], totals: { vat: v.vat } };
-  return q;
+  const v = effVars();
+  return { number: 'QT-0000-000', date: todayISO(), validity: v.validity, subject: 'نموذج توضيحي', custRef: 'RFQ-1024', customer: { name: 'اسم العميل', company: 'شركة العميل', attn: 'م. مدير المشتريات', phone: '+968 9000 0000', email: '', address: 'مسقط' }, extraDisc: 0, payment: v.payment, delivery: v.delivery, warranty: v.warranty, notes: v.notes,
+    lines: [{ code: 'GEN-100', desc: 'مولد كهربائي ديزل 100 كيلو فولت أمبير', model: 'Perkins', unit: 'حبة', qty: 2, price: 4850, disc: 0 }, { code: 'CMP-11', desc: 'ضاغط هواء صناعي', model: 'Atlas Copco GA11', unit: 'حبة', qty: 1, price: 3200, disc: 5 }, { code: 'FL-3T', desc: 'رافعة شوكية كهربائية 3 طن', model: 'Toyota', unit: 'حبة', qty: 1, price: 9800, disc: 0 }], totals: { vat: v.vat } };
 }
 function itemForm(it, after) {
-  const isNew = !it; it = it || { id: uid(), code: '', name: '', brand: '', model: '', unit: 'حبة', cost: '', currency: 'OMR', notes: '' };
-  const v = monthVars(mkey());
+  const isNew = !it; it = it || { id: uid(), code: '', name: '', brand: '', model: '', unit: 'حبة', cost: '', currency: 'OMR', sell: '', notes: '', prices: [] };
+  const prices = JSON.parse(JSON.stringify(it.prices || []));
+  const plist = () => prices.slice().sort((a, b) => a.from < b.from ? 1 : -1).map(p => `<div class="row small" style="padding:6px 0;border-bottom:1px solid var(--line)"><b>من ${fmtDate(p.from)}</b><span class="num">${fq(p.cost)} ${p.currency}</span>${num(p.sell) > 0 ? `<span>· بيع ثابت <span class="num">${money(p.sell)}</span></span>` : ''}<span class="muted">${esc(p.src || '')}</span><span class="sp"></span><button class="x" data-pdel="${p.from}">×</button></div>`).join('') || '<div class="muted small">لا توجد أسعار حسب الأيام — يُستخدم السعر الأساسي.</div>';
   modal(`<h2>${isNew ? 'صنف جديد' : 'تعديل صنف'}</h2><div class="grid g2">
-    <div style="grid-column:1/-1"><label>اسم المعدة *</label><input id="fName" value="${esc(it.name)}"></div>
-    <div><label>الكود</label><input id="fCode" value="${esc(it.code)}"></div><div><label>الماركة</label><input id="fBrand" value="${esc(it.brand)}"></div>
-    <div><label>الموديل</label><input id="fModel" value="${esc(it.model)}"></div><div><label>الوحدة</label><input id="fUnit" value="${esc(it.unit)}"></div>
-    <div><label>سعر التكلفة</label><input id="fCost" inputmode="decimal" value="${esc(it.cost)}"></div>
+    <div style="grid-column:1/-1"><label>اسم المعدة *</label><input id="fName" dir="auto" value="${esc(it.name)}"></div>
+    <div><label>الكود</label><input id="fCode" dir="auto" value="${esc(it.code)}"></div><div><label>الماركة</label><input id="fBrand" dir="auto" value="${esc(it.brand)}"></div>
+    <div><label>الموديل</label><input id="fModel" dir="auto" value="${esc(it.model)}"></div><div><label>الوحدة</label><input id="fUnit" value="${esc(it.unit)}"></div>
+    <div><label>سعر التكلفة الأساسي</label><input id="fCost" inputmode="decimal" value="${esc(it.cost)}"></div>
     <div><label>عملة التكلفة</label><select id="fCur">${['OMR', 'USD', 'EUR', 'AED'].map(c => `<option ${it.currency === c ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+    <div style="grid-column:1/-1"><label>سعر بيع ثابت (اختياري — يتجاوز الهامش)</label><input id="fSell" inputmode="decimal" value="${esc(it.sell || '')}" placeholder="اتركه فارغاً لحساب السعر بالهامش"></div>
     <div style="grid-column:1/-1"><label>ملاحظات</label><input id="fNotes" value="${esc(it.notes)}"></div></div>
-    <div class="banner info" style="margin-top:10px" id="fSell"></div>
+    <div class="banner info" style="margin-top:10px" id="fSellInfo"></div>
+    <div class="card" style="margin-top:4px"><h3>📈 الأسعار حسب الأيام</h3><div id="pList">${plist()}</div>
+      <div class="grid" style="grid-template-columns:1.3fr 1fr .9fr;margin-top:8px"><input type="date" id="npFrom" value="${todayISO()}"><input id="npCost" inputmode="decimal" placeholder="التكلفة"><select id="npCur">${['OMR', 'USD', 'EUR', 'AED'].map(c => `<option ${it.currency === c ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+      <input id="npSell" inputmode="decimal" placeholder="سعر بيع ثابت لهذه الفترة (اختياري)" style="margin-top:8px">
+      <button class="btn sm p" id="npAdd" style="margin-top:8px">＋ إضافة سعر يسري من هذا التاريخ</button></div>
     <div class="row"><button class="btn ok sp" id="fSave">حفظ</button>${isNew ? '' : '<button class="btn bad" id="fDel">حذف</button>'}<button class="btn o sp" id="fX">إلغاء</button></div>`);
-  const upd = () => $('#fSell').innerHTML = `سعر البيع لشهر ${monthLabel(mkey())}: <b class="num">${money(sellPrice({ cost: $('#fCost').value, currency: $('#fCur').value }, v))}</b> ${esc(S.company.currency)}`;
-  upd(); $('#fCost').oninput = upd; $('#fCur').onchange = upd;
+  const tmp = () => ({ cost: $('#fCost').value, currency: $('#fCur').value, sell: $('#fSell').value, prices });
+  const upd = () => { const d = todayISO(); $('#fSellInfo').innerHTML = `سعر البيع اليوم ${fmtDate(d)}: <b class="num">${money(sellPrice(tmp(), d))}</b> ${esc(S.company.currency)}`; };
+  upd(); ['#fCost', '#fSell'].forEach(s => $(s).oninput = upd); $('#fCur').onchange = upd;
+  $('#npAdd').onclick = () => {
+    const from = $('#npFrom').value, cost = $('#npCost').value.trim(), sell = $('#npSell').value.trim();
+    if (!from || (cost === '' && sell === '')) return toast('أدخل التاريخ والتكلفة أو سعر البيع');
+    const i = prices.findIndex(p => p.from === from); const p = { from, cost: cost === '' ? num($('#fCost').value) : num(cost), currency: $('#npCur').value, sell: sell === '' ? '' : num(sell) };
+    if (i >= 0) prices[i] = p; else prices.push(p);
+    $('#pList').innerHTML = plist(); $('#npCost').value = ''; $('#npSell').value = ''; upd();
+  };
+  $('#pList').onclick = e => { const d = e.target.closest('[data-pdel]'); if (d) { const i = prices.findIndex(p => p.from === d.dataset.pdel); prices.splice(i, 1); $('#pList').innerHTML = plist(); upd(); } };
   $('#fX').onclick = closeModal;
   $('#fSave').onclick = () => {
     if (!$('#fName').value.trim()) return toast('اسم المعدة مطلوب');
-    Object.assign(it, { name: $('#fName').value.trim(), code: $('#fCode').value, brand: $('#fBrand').value, model: $('#fModel').value, unit: $('#fUnit').value, cost: num($('#fCost').value), currency: $('#fCur').value, notes: $('#fNotes').value });
-    if (isNew) S.items.push(it); save('items'); closeModal(); after && after(); toast('تم الحفظ');
+    Object.assign(it, { name: $('#fName').value.trim(), code: $('#fCode').value.trim(), brand: $('#fBrand').value.trim(), model: $('#fModel').value.trim(), unit: $('#fUnit').value.trim(), cost: num($('#fCost').value), currency: $('#fCur').value, sell: $('#fSell').value.trim() === '' ? '' : num($('#fSell').value), notes: $('#fNotes').value, prices });
+    if (isNew) S.items.push(it); save('items');
+    if (S.draft) { repriceDraft(false); save('draft'); }
+    closeModal(); after && after(); toast('تم الحفظ');
   };
   if (!isNew) $('#fDel').onclick = async () => { if (await ask('حذف ' + it.name + '؟', 'حذف', true)) { S.items = S.items.filter(x => x.id !== it.id); save('items'); after && after(); } };
 }
@@ -775,9 +1139,11 @@ function itemForm(it, after) {
 // ================= التشغيل =================
 let installEvt = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; if (UI.view === 'home') render(); });
+window.__app = { S, effVars, sellPrice, calc, verify, priceAt }; // للاختبار
 (async () => {
   const t0 = Date.now();
   try { await DB.open(); await load(); } catch (e) { toast('تعذر فتح قاعدة البيانات: ' + e.message, 5000); }
+  window.__app.S = S;
   render();
   setTimeout(() => $('#splash').classList.add('out'), Math.max(0, 2300 - (Date.now() - t0)));
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => { });

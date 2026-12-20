@@ -93,9 +93,9 @@ export async function renderDoc(doc) {
 
   // ===== الصفحة الأولى =====
   fullHeader();
-  rrect(x, M, y, W - 2 * M, 66, 12); x.fillStyle = accent; x.fill();
-  text(x, `${doc.title.ar}   ·   ${doc.title.en}`, W / 2, y + 44, { size: 32, bold: true, color: '#fff', align: 'center' });
-  y += 66 + 22;
+  rrect(x, M, y, W - 2 * M, 58, 12); x.fillStyle = accent; x.fill();
+  text(x, `${doc.title.ar}   ·   ${doc.title.en}`, W / 2, y + 40, { size: 32, bold: true, color: '#fff', align: 'center' });
+  y += 58 + 18;
 
   // صناديق المعلومات
   const gap = 22, bw = (W - 2 * M - gap) / 2;
@@ -124,7 +124,7 @@ export async function renderDoc(doc) {
   }
   drawBox(W - M - bw, doc.right, R);
   drawBox(M, doc.left, L);
-  y += boxH + 26;
+  y += boxH + 18;
 
   // ===== الجدول =====
   const cols = doc.columns;
@@ -148,14 +148,14 @@ export async function renderDoc(doc) {
       return { main, sub };
     });
     const lines = Math.max(...cells.map(c => c.main.length + c.sub.length));
-    const rh = Math.max(56, lines * 30 + 26);
+    const rh = Math.max(50, lines * 29 + 20);
     if (!room(rh)) { smallHeader(); tableHead(); }
     x.fillStyle = i % 2 ? '#f6f8fb' : '#ffffff'; x.fillRect(M, y, W - 2 * M, rh);
     cols.forEach((c, ci) => {
       const { main, sub } = cells[ci];
       const al = c.flex ? 'right' : 'center';
       const px = c.flex ? c._x + c._w - 12 : c._x + c._w / 2;
-      let yy = y + 36;
+      let yy = y + 33;
       main.forEach(t => { text(x, t, px, yy, { size: 20, bold: !!c.flex, align: al, color: c.color ? c.color(row) : '#1b2330' }); yy += 30; });
       sub.forEach(t => { text(x, t, px, yy - 2, { size: 17, align: al, color: '#6a7486' }); yy += 30; });
       x.strokeStyle = '#e3e7ee'; x.lineWidth = 1; x.beginPath(); x.moveTo(c._x, y); x.lineTo(c._x, y + rh); x.stroke();
@@ -168,21 +168,31 @@ export async function renderDoc(doc) {
 
   // ===== المجاميع =====
   if (doc.totals && doc.totals.length) {
-    const th = doc.totals.length * 52 + 8;
+    const th = doc.totals.length * 46 + 6;
     if (!room(th)) smallHeader();
     const tw = 560;
     doc.totals.forEach(([lab, val, strong], i) => {
-      const ty = y + i * 52;
-      if (strong) { rrect(x, M, ty, tw, 50, 10); x.fillStyle = accent; x.fill(); }
-      else { x.fillStyle = i % 2 ? '#f6f8fb' : '#eef2f7'; x.fillRect(M, ty, tw, 50); }
-      text(x, lab, M + tw - 16, ty + 33, { size: strong ? 21 : 19, bold: !!strong, color: strong ? '#fff' : '#4a5568' });
-      text(x, val, M + 16, ty + 33, { size: strong ? 24 : 21, bold: true, color: strong ? '#ffe7a3' : '#1b2330', align: 'left' });
+      const ty = y + i * 46;
+      if (strong) { rrect(x, M, ty, tw, 44, 10); x.fillStyle = accent; x.fill(); }
+      else { x.fillStyle = i % 2 ? '#f6f8fb' : '#eef2f7'; x.fillRect(M, ty, tw, 44); }
+      text(x, lab, M + tw - 16, ty + 30, { size: strong ? 21 : 19, bold: !!strong, color: strong ? '#fff' : '#4a5568' });
+      text(x, val, M + 16, ty + 31, { size: strong ? 24 : 21, bold: true, color: strong ? '#ffe7a3' : '#1b2330', align: 'left' });
     });
     if (doc.totalsNote) {
       const nl = wrap(x, doc.totalsNote, W - 2 * M - tw - 40, 18, false);
       nl.forEach((t, i) => text(x, t, W - M, y + 30 + i * 28, { size: 18, color: '#6a7486' }));
     }
-    y += th + 18;
+    y += th + 12;
+  }
+  if (doc.words) {
+    const wl = doc.words.map((w, i) => wrap(x, w, W - 2 * M - 40, i ? 18 : 20, !i));
+    const wh = 30 + wl.reduce((s, l) => s + l.length * 30, 0) + 12;
+    if (!room(wh)) smallHeader();
+    rrect(x, M, y, W - 2 * M, wh, 12); x.fillStyle = tint(gold, 0.88); x.fill(); x.strokeStyle = tint(gold, 0.5); x.lineWidth = 1.5; x.stroke();
+    let yy = y + 36;
+    wl[0].forEach(t => { text(x, t, W - M - 20, yy, { size: 20, bold: true, color: '#3a2c08' }); yy += 30; });
+    (wl[1] || []).forEach(t => { text(x, t, M + 20, yy, { size: 18, color: '#5a4a1f', align: 'left' }); yy += 30; });
+    y += wh + 14;
   }
 
   // ===== الكتل النصية (الشروط، البنك...) =====
@@ -191,7 +201,7 @@ export async function renderDoc(doc) {
     if (!room(110)) smallHeader();
     text(x, b.title, W - M, y + 26, { size: 22, bold: true, color: accent });
     x.strokeStyle = gold; x.lineWidth = 2; x.beginPath(); x.moveTo(W - M, y + 38); x.lineTo(W - M - 220, y + 38); x.stroke();
-    y += 58;
+    y += 50;
     for (const [lab, val] of b.lines) {
       setFont(x, 19, true); const lw = lab ? x.measureText(lab + ':').width + 12 : 0;
       const vl = wrap(x, val, W - 2 * M - lw - 26, 19, false);
@@ -202,28 +212,28 @@ export async function renderDoc(doc) {
           if (lab) text(x, lab + ':', W - M - 20, y, { size: 19, bold: true, color: '#2d3748' });
         }
         text(x, t, W - M - 20 - lw, y, { size: 19, color: '#2d3748' });
-        y += 32;
+        y += 30;
       });
-      y += 4;
+      y += 2;
     }
-    y += 14;
+    y += 8;
   }
 
   // ===== التوقيع =====
   if (doc.signature) {
-    const sh = 200;
+    const sh = 150;
     if (!room(sh)) smallHeader();
-    y += 6;
     const sw = (W - 2 * M - gap) / 2;
     const sig = (bx, t1, t2, img) => {
       rrect(x, bx, y, sw, sh - 20, 14); x.strokeStyle = '#dfe4ec'; x.lineWidth = 2; x.stroke();
       text(x, t1, bx + sw - 18, y + 34, { size: 19, bold: true, color: accent });
       text(x, t2, bx + 18, y + 34, { size: 15, color: '#6a7486', align: 'left' });
-      if (img) { const s = Math.min(110 / img.height, 200 / img.width); x.globalAlpha = .92; x.drawImage(img, bx + (sw - img.width * s) / 2, y + 46, img.width * s, img.height * s); x.globalAlpha = 1; }
-      x.strokeStyle = '#b9c2d0'; x.setLineDash([6, 6]); x.beginPath(); x.moveTo(bx + 24, y + sh - 52); x.lineTo(bx + sw - 24, y + sh - 52); x.stroke(); x.setLineDash([]);
-      text(x, 'التوقيع والتاريخ', bx + sw / 2, y + sh - 28, { size: 15, color: '#8a94a6', align: 'center' });
+      if (img) { const s = Math.min(64 / img.height, 160 / img.width); x.globalAlpha = .92; x.drawImage(img, bx + (sw - img.width * s) / 2, y + 40, img.width * s, img.height * s); x.globalAlpha = 1; }
+      x.strokeStyle = '#b9c2d0'; x.setLineDash([6, 6]); x.beginPath(); x.moveTo(bx + 24, y + sh - 46); x.lineTo(bx + sw - 24, y + sh - 46); x.stroke(); x.setLineDash([]);
+      text(x, 'التوقيع والتاريخ', bx + sw / 2, y + sh - 26, { size: 15, color: '#8a94a6', align: 'center' });
     };
     sig(W - M - sw, 'عن الشركة', 'For the Company', stamp);
+    if (doc.sigName) text(x, doc.sigName + (doc.sigTitle ? ' — ' + doc.sigTitle : ''), W - M - sw / 2, y + sh - 54, { size: 17, bold: true, color: '#2d3748', align: 'center' });
     sig(M, 'قبول العميل', 'Customer Acceptance', null);
     y += sh;
   }
@@ -233,7 +243,7 @@ export async function renderDoc(doc) {
   pages.forEach((c, i) => {
     const ctx = c.getContext('2d');
     ctx.strokeStyle = '#dfe4ec'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(M, H - 70); ctx.lineTo(W - M, H - 70); ctx.stroke();
-    const foot = [C.nameEn || C.nameAr, C.phone, C.email].filter(Boolean).join('  ·  ');
+    const foot = [C.nameEn || C.nameAr, C.crNo && 'CR ' + C.crNo, C.vatNo && 'VAT ' + C.vatNo, C.phone, C.email].filter(Boolean).join('  ·  ');
     text(ctx, foot, W / 2, H - 36, { size: 16, color: '#8a94a6', align: 'center' });
     text(ctx, `صفحة ${i + 1} من ${n}`, W - M, H - 36, { size: 16, color: '#8a94a6' });
     if (doc.number) text(ctx, doc.number, M, H - 36, { size: 16, color: '#8a94a6', align: 'left' });

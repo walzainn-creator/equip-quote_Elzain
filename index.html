@@ -116,6 +116,7 @@ table.t td input{padding:6px 7px;border-radius:8px;min-width:64px}
 
 .seg{display:flex;background:#e7ebf1;border-radius:12px;padding:4px;gap:4px;margin-bottom:12px}
 .seg button{flex:1;border:0;background:transparent;border-radius:9px;padding:8px 6px;font-weight:700;font-size:13px;cursor:pointer;color:var(--muted)}
+.seg.scroll{overflow-x:auto;scrollbar-width:none}.seg.scroll::-webkit-scrollbar{display:none}.seg.scroll button{flex:1 0 auto;white-space:nowrap;padding:8px 12px}
 .seg button.on{background:#fff;color:var(--ink);box-shadow:0 1px 4px #0001}
 
 .pdfpages canvas,.pdfpages img{display:block;width:100%;height:auto;border-radius:6px;box-shadow:0 2px 12px #0002;margin:0 auto 12px;background:#fff}
@@ -126,6 +127,7 @@ table.t td input{padding:6px 7px;border-radius:8px;min-width:64px}
 .readable .tot{background:#fff8e6;border-radius:8px;padding:2px 8px;font-weight:700}
 
 .drop{border:2px dashed #b9c4d4;border-radius:16px;padding:22px;text-align:center;background:#f8fafc;cursor:pointer}
+.drop{display:block}.grid .drop{padding:16px 8px}
 .drop b{display:block;font-size:16px;margin-bottom:4px}
 
 /* Nav */
