@@ -10,6 +10,8 @@ function text(x, s, px, py, o = {}) {
   x.fillStyle = o.color || '#1b2330';
   x.textAlign = o.align || 'right';
   x.direction = AR.test(s) ? 'rtl' : 'ltr';
+  // عزل الأرقام والنِّسب داخل النص العربي حتى تظهر "5%" وليس "%5"
+  if (x.direction === 'rtl') s = s.replace(/\d[\d.,]*\s?%/g, m => '\u2066' + m + '\u2069');
   x.textBaseline = 'alphabetic';
   x.fillText(s, px, py);
 }
@@ -201,7 +203,7 @@ export async function renderDoc(doc) {
     if (!room(110)) smallHeader();
     text(x, b.title, W - M, y + 26, { size: 22, bold: true, color: accent });
     x.strokeStyle = gold; x.lineWidth = 2; x.beginPath(); x.moveTo(W - M, y + 38); x.lineTo(W - M - 220, y + 38); x.stroke();
-    y += 50;
+    y += 74;
     for (const [lab, val] of b.lines) {
       setFont(x, 19, true); const lw = lab ? x.measureText(lab + ':').width + 12 : 0;
       const vl = wrap(x, val, W - 2 * M - lw - 26, 19, false);
@@ -234,7 +236,7 @@ export async function renderDoc(doc) {
     };
     sig(W - M - sw, 'عن الشركة', 'For the Company', stamp);
     if (doc.sigName) text(x, doc.sigName + (doc.sigTitle ? ' — ' + doc.sigTitle : ''), W - M - sw / 2, y + sh - 54, { size: 17, bold: true, color: '#2d3748', align: 'center' });
-    sig(M, 'قبول العميل', 'Customer Acceptance', null);
+    sig(M, ...(doc.custSig || ['قبول العميل', 'Customer Acceptance']), null);
     y += sh;
   }
 

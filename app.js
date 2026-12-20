@@ -2,7 +2,7 @@
 import { renderDoc, canvasesToPdf } from './pdfgen.js';
 import { amountAr, amountEn } from './words.js';
 
-const VER = '2.1.0';
+const VER = '2.2.0';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -50,7 +50,7 @@ const DB = {
 
 const DEF_COMPANY = {
   nameAr: 'شركتك لتجارة المعدات', nameEn: 'Your Equipment Trading Co.', crNo: '', vatNo: '', phone: '', email: '', website: '', address: '',
-  bank: '', logo: '', stamp: '', currency: 'ر.ع.', currencyEn: 'OMR', dec: 3, accent: '#0f3b66', prefix: 'QT', preparedBy: '', preparedTitle: '', words: true,
+  bank: '', logo: '', stamp: '', currency: 'ر.ع.', currencyEn: 'OMR', dec: 3, accent: '#0f3b66', prefix: 'QT', invPrefix: 'INV', piPrefix: 'PI', dueDays: 30, preparedBy: '', preparedTitle: '', words: true,
   ocrEngine: 'builtin', aiKey: '', aiModel: 'claude-sonnet-5-5'
 };
 const DEF_VARS = {
@@ -59,15 +59,15 @@ const DEF_VARS = {
 };
 const DAY_FIELDS = [['usd', 'الدولار'], ['eur', 'اليورو'], ['aed', 'الدرهم'], ['margin', 'الهامش %'], ['vat', 'الضريبة %']];
 const STATUSES = { new: ['جديد', 'b-new'], sent: ['تم الإرسال', 'b-sent'], won: ['مقبول', 'b-ok'], lost: ['مرفوض', 'b-no'] };
-const KEYS = ['company', 'months', 'days', 'items', 'quotes', 'counters', 'draft', 'imports', 'customers'];
-const fresh = () => ({ company: { ...DEF_COMPANY }, months: {}, days: {}, items: [], quotes: [], counters: {}, draft: null, imports: [], customers: [] });
+const KEYS = ['company', 'months', 'days', 'items', 'quotes', 'counters', 'draft', 'imports', 'customers', 'invoices'];
+const fresh = () => ({ company: { ...DEF_COMPANY }, months: {}, days: {}, items: [], quotes: [], counters: {}, draft: null, imports: [], customers: [], invoices: [] });
 let S = fresh();
-const UI = { view: 'home', arcMonth: 'all', arcQ: '', arcSt: 'all', itemQ: '', custQ: '', setTab: 'company', monthEdit: null, imp: null, impTab: 'review' };
+const UI = { view: 'home', arcKind: 'quotes', arcMonth: 'all', arcQ: '', arcSt: 'all', itemQ: '', custQ: '', setTab: 'company', monthEdit: null, imp: null, impTab: 'review' };
 
 async function load() {
   for (const k of KEYS) { const v = await DB.get('kv', k); if (v !== undefined && v !== null) S[k] = v; }
   S.company = { ...DEF_COMPANY, ...S.company };
-  for (const k of ['days', 'customers', 'imports', 'items', 'quotes']) if (!S[k]) S[k] = Array.isArray(fresh()[k]) ? [] : {};
+  for (const k of ['days', 'customers', 'imports', 'items', 'quotes', 'invoices']) if (!S[k]) S[k] = Array.isArray(fresh()[k]) ? [] : {};
 }
 function save(...keys) { return Promise.all(keys.map(k => DB.put('kv', k, S[k]))).catch(e => toast('تعذر الحفظ: ' + e.message)); }
 let draftTimer; const saveDraftSoon = () => { clearTimeout(draftTimer); draftTimer = setTimeout(() => save('draft'), 350); };
@@ -220,6 +220,10 @@ function vHome() {
     </div>
     <div class="row" style="margin-top:10px"><button class="btn sm o" data-act="vars">متغيرات الشهر والأيام</button></div>
   </div>
+  ${(() => { const live = S.invoices.filter(i => i.type === 'tax' && !i.void); if (!S.invoices.length) return '';
+    const out = live.reduce((s, i) => s + remainM(i), 0); const od = live.filter(overdue).length; const mi = S.invoices.filter(i => mkey(i.date) === k && !i.void);
+    return `<div class="card" data-act="invs" style="cursor:pointer"><h3>🧾 الفواتير <span class="n">${mi.length} هذا الشهر</span></h3><div class="grid g2 small">
+      <div>غير المحصّل<br><b class="num">${money(fromMin(out))} ${esc(S.company.currency)}</b></div><div>متأخرة<br><b style="color:${od ? 'var(--bad,#b42318)' : 'inherit'}">${od}</b></div></div></div>`; })()}
   <div class="grid g2">
     <button class="btn p block" data-act="new">＋ كوتيشن جديد${!draftEmpty(S.draft) ? ' (مسودة)' : ''}</button>
     <button class="btn g block" data-act="import">⤓ استيراد مستند</button>
@@ -241,6 +245,7 @@ function bindHome() {
     if (a === 'vars') { UI.setTab = 'months'; UI.monthEdit = mkey(); go('settings'); }
     if (a === 'new') go('new');
     if (a === 'import') go('import');
+    if (a === 'invs') { UI.arcKind = 'invoices'; UI.arcMonth = 'all'; go('archive'); }
     if (a === 'install') installEvt?.prompt();
     const q = e.target.closest('[data-q]'); if (q) quoteDetail(q.dataset.q);
     const m = e.target.closest('[data-month]'); if (m) { UI.arcMonth = m.dataset.month; go('archive'); }
@@ -486,6 +491,31 @@ async function commitQuote(t, v) {
 
 // ================= السجل =================
 function vArchive() {
+  const kindSeg = `<div class="seg" id="aK" style="margin-bottom:10px"><button data-k="quotes" class="${UI.arcKind !== 'invoices' ? 'on' : ''}">📋 العروض (${S.quotes.length})</button><button data-k="invoices" class="${UI.arcKind === 'invoices' ? 'on' : ''}">🧾 الفواتير (${S.invoices.length})</button></div>`;
+  if (UI.arcKind === 'invoices') return kindSeg + vInvoices();
+  return kindSeg + vQuotesArc();
+}
+function vInvoices() {
+  const months = [...new Set(S.invoices.map(i => mkey(i.date)))].sort().reverse();
+  const is = filteredInvoices();
+  const live = is.filter(i => i.type === 'tax' && !i.void);
+  const tot = live.reduce((s, i) => s + toMin(i.totals.total), 0), out = live.reduce((s, i) => s + remainM(i), 0);
+  const sts = [['all', 'الكل'], ['unpaid', 'غير مدفوعة'], ['partial', 'جزئياً'], ['paid', 'مدفوعة'], ['overdue', 'متأخرة'], ['proforma', 'مبدئية'], ['void', 'ملغاة']];
+  return `<div class="card"><div class="grid g2">
+    <div><label>الشهر</label><select id="iM"><option value="all">كل الأشهر</option>${months.map(m => `<option value="${m}" ${UI.arcMonth === m ? 'selected' : ''}>${monthLabel(m)}</option>`).join('')}</select></div>
+    <div><label>الحالة</label><select id="iS">${sts.map(([k, t]) => `<option value="${k}" ${(UI.invSt || 'all') === k ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+    <div style="grid-column:1/-1"><input id="iQ2" placeholder="بحث برقم الفاتورة أو العرض أو أمر الشراء أو العميل..." value="${esc(UI.invQ || '')}"></div></div></div>
+    <div class="stats"><div class="stat"><span>الفواتير الضريبية</span><b class="num">${money(fromMin(tot))}</b></div><div class="stat"><span>المحصّل</span><b class="num">${money(fromMin(tot - out))}</b></div><div class="stat"><span>غير المحصّل</span><b class="num">${money(fromMin(out))}</b></div></div>
+    <div class="card" style="margin-top:12px"><h3>الفواتير <span class="n">${is.length}</span></h3>
+    <div class="list" id="iL">${is.slice().reverse().map(invItem).join('') || '<div class="muted">لا توجد فواتير. افتح أي عرض من السجل واضغط "تحويل إلى فاتورة".</div>'}</div></div>`;
+}
+function filteredInvoices() {
+  const s = normName(UI.invQ || ''); const st = UI.invSt || 'all';
+  return S.invoices.filter(i => (UI.arcMonth === 'all' || mkey(i.date) === UI.arcMonth)
+    && (st === 'all' || (st === 'overdue' ? overdue(i) : st === 'proforma' ? i.type === 'proforma' && !i.void : invStatus(i) === st))
+    && (!s || normName([i.number, i.quoteNumber, i.poNo, i.customer.name, i.customer.company].join(' ')).includes(s)));
+}
+function vQuotesArc() {
   const months = [...new Set(S.quotes.map(q => mkey(q.date)))].sort().reverse();
   const qs = filteredQuotes();
   const tot = qs.reduce((s, q) => s + num(q.totals.total), 0);
@@ -502,6 +532,14 @@ function filteredQuotes() {
     && (!s || normName(q.number + ' ' + q.customer.name + ' ' + q.customer.company + ' ' + q.subject).includes(s)));
 }
 function bindArchive() {
+  $('#aK').onclick = e => { const b = e.target.closest('[data-k]'); if (b) { UI.arcKind = b.dataset.k; render(); } };
+  if (UI.arcKind === 'invoices') {
+    $('#iM').onchange = e => { UI.arcMonth = e.target.value; render(); };
+    $('#iS').onchange = e => { UI.invSt = e.target.value; render(); };
+    $('#iQ2').oninput = e => { UI.invQ = e.target.value; $('#iL').innerHTML = filteredInvoices().slice().reverse().map(invItem).join('') || '<div class="muted">لا توجد نتائج.</div>'; };
+    $('#view').onclick = e => { const i = e.target.closest('[data-inv]'); if (i) invoiceDetail(i.dataset.inv); };
+    return;
+  }
   $('#aM').onchange = e => { UI.arcMonth = e.target.value; render(); };
   $('#aS').onchange = e => { UI.arcSt = e.target.value; render(); };
   $('#aQ').oninput = e => { UI.arcQ = e.target.value; const qs = filteredQuotes(); $('#aL').innerHTML = qs.slice().reverse().map(qItem).join('') || '<div class="muted">لا توجد نتائج.</div>'; };
@@ -515,6 +553,8 @@ function quoteDetail(id) {
       <div>التاريخ<br><b>${fmtDate(q.date)}</b></div><div>صالح حتى<br><b>${fmtDate(addDays(q.date, q.validity))}</b></div>
       <div>عدد البنود<br><b>${q.lines.length}</b></div><div>الإجمالي<br><b class="num">${money(q.totals.total)} ${esc(S.company.currency)}</b></div>
     </div><div class="muted small" style="margin-top:8px">سُجّل في ${esc(q.createdStr || fmtDate(q.date))} · متغيرات ${fmtDate(q.date)}: هامش ${q.vars?.margin}% · ضريبة ${q.vars?.vat}% · دولار ${q.vars?.usd}${q.ref ? '<br>📎 ' + esc(q.ref) : ''}</div></div>
+    ${(() => { const iv = S.invoices.filter(i => i.quoteId === q.id); return iv.length ? `<div class="card"><h3>🧾 الفواتير المرتبطة${q.poNo ? ` <span class="n">أمر الشراء ${esc(q.poNo)}</span>` : ''}</h3><div class="list">${iv.map(invItem).join('')}</div></div>` : ''; })()}
+    <button class="btn p block" id="dInv" style="margin-bottom:10px">🧾 تحويل إلى فاتورة</button>
     <label>تغيير الحالة</label>
     <div class="seg" id="dSt">${Object.entries(STATUSES).map(([k, [t]]) => `<button data-st="${k}" class="${q.status === k ? 'on' : ''}">${t}</button>`).join('')}</div>
     <div class="grid g2">
@@ -526,6 +566,8 @@ function quoteDetail(id) {
     <button class="btn block" style="margin-top:10px" id="dClose">إغلاق</button>`);
   $('#dSt').onclick = e => { const b = e.target.closest('[data-st]'); if (!b) return; q.status = b.dataset.st; save('quotes'); quoteDetail(id); render(); };
   $('#dPdf').onclick = () => exportQuote(q);
+  $('#dInv').onclick = () => convertForm(q);
+  $('#modalBody').querySelectorAll('[data-inv]').forEach(el => el.onclick = () => invoiceDetail(el.dataset.inv));
   $('#dWa').onclick = () => {
     const msg = `${S.company.nameAr}\nعرض سعر رقم ${q.number}\nالعميل: ${q.customer.name}\nالإجمالي: ${money(q.totals.total)} ${S.company.currency} (شامل الضريبة)\nصالح حتى: ${fmtDate(addDays(q.date, q.validity))}`;
     const ph = normDigits(q.customer.phone).replace(/\D/g, '');
@@ -540,6 +582,165 @@ function quoteDetail(id) {
   $('#dDel').onclick = async () => { if (await ask(`حذف العرض ${q.number} نهائياً؟`, 'حذف', true)) { S.quotes = S.quotes.filter(x => x.id !== id); save('quotes'); render(); toast('تم الحذف'); } };
   $('#dClose').onclick = closeModal;
 }
+
+// ================= الفواتير =================
+const INV_TYPES = {
+  tax: { ar: 'فاتورة ضريبية', en: 'TAX INVOICE', short: 'ضريبية', pre: () => S.company.invPrefix || 'INV' },
+  proforma: { ar: 'فاتورة مبدئية', en: 'PROFORMA INVOICE', short: 'مبدئية', pre: () => S.company.piPrefix || 'PI' },
+};
+const PAY_ST = { unpaid: ['غير مدفوعة', 'b-no'], partial: ['مدفوعة جزئياً', 'b-sent'], paid: ['مدفوعة', 'b-ok'], void: ['ملغاة', 'b-new'], proforma: ['مبدئية', 'b-new'], converted: ['حُوّلت لضريبية', 'b-ok'] };
+const paidM = inv => (inv.payments || []).reduce((s, p) => s + toMin(p.amount), 0);
+const remainM = inv => Math.max(0, toMin(inv.totals.total) - paidM(inv));
+function invStatus(inv) {
+  if (inv.void) return 'void';
+  if (inv.type === 'proforma') return inv.convertedTo ? 'converted' : 'proforma';
+  const p = paidM(inv); return p <= 0 ? 'unpaid' : (remainM(inv) <= 0 ? 'paid' : 'partial');
+}
+const invBadge = inv => { const [t, c] = PAY_ST[invStatus(inv)]; return `<span class="badge ${c}">${t}</span>`; };
+const invItem = i => `<div class="it" data-inv="${i.id}"><div class="m"><b>${esc(i.customer.name || i.customer.company || '—')}</b><span class="muted"><span class="num">${i.number}</span> · ${INV_TYPES[i.type].short} · ${fmtDate(i.date)}${i.poNo ? ' · PO ' + esc(i.poNo) : ''}</span></div><div style="text-align:left"><b class="num">${money(i.totals.total)}</b><br>${invBadge(i)}</div></div>`;
+const overdue = i => i.type === 'tax' && !i.void && remainM(i) > 0 && i.due && i.due < todayISO();
+
+// نموذج التحويل: من عرض سعر، أو من فاتورة مبدئية إلى ضريبية
+function convertForm(src, fromInv = null, type = null) {
+  const C = S.company; const base = fromInv || src;
+  type = type || 'tax';
+  const date = todayISO();
+  const t = calc(base, base.totals.vat);
+  const existing = S.invoices.filter(i => !i.void && i.type === type && i.quoteId === src.id);
+  modal(`<h2>🧾 تحويل ${fromInv ? 'الفاتورة المبدئية ' + esc(fromInv.number) : 'العرض ' + esc(src.number)} إلى فاتورة</h2>
+    ${fromInv ? '' : `<label>نوع الفاتورة</label><div class="seg" id="cT">${Object.entries(INV_TYPES).map(([k, x]) => `<button data-t="${k}" class="${k === type ? 'on' : ''}">${x.ar}</button>`).join('')}</div>
+    <div class="muted small" style="margin:-4px 2px 8px">${type === 'tax' ? 'الفاتورة الضريبية: المطالبة الرسمية بالمبلغ بعد البيع، وتُسجّل عليها الدفعات.' : 'الفاتورة المبدئية: قبل التسليم، لطلب الدفعة المقدمة أو للتخليص — ويمكن تحويلها لاحقاً إلى ضريبية.'}</div>`}
+    ${existing.length ? `<div class="banner warn small">⚠️ يوجد ${existing.length === 1 ? 'فاتورة' : existing.length + ' فواتير'} ${INV_TYPES[type].short} لهذا العرض: ${existing.map(i => i.number).join('، ')}</div>` : ''}
+    <div class="grid g2">
+      <div><label>تاريخ الفاتورة</label><input type="date" id="cD" value="${date}"></div>
+      <div><label>تاريخ الاستحقاق</label><input type="date" id="cDue" value="${addDays(date, num(C.dueDays ?? 30))}"></div>
+      <div><label>رقم أمر الشراء (PO)</label><input id="cPo" dir="auto" value="${esc(base.poNo || src.poNo || '')}" placeholder="PO-..."></div>
+      <div><label>تاريخ أمر الشراء</label><input type="date" id="cPoD" value="${esc(base.poDate || src.poDate || '')}"></div>
+      <div style="grid-column:1/-1"><label>الرقم الضريبي للعميل (إن وجد)</label><input id="cVat" dir="ltr" value="${esc(base.customer.vatNo || '')}"></div>
+      <div style="grid-column:1/-1"><label>ملاحظات الفاتورة</label><textarea id="cN" dir="auto">${esc(fromInv ? fromInv.invNotes || '' : '')}</textarea></div>
+    </div>
+    <div class="card" style="margin-top:10px"><div class="grid g3 small">
+      <div>البنود<br><b>${t.lines.length}</b></div><div>الضريبة<br><b class="num">${t.vat}%</b></div><div>الإجمالي<br><b class="num">${money(t.total)}</b></div></div>
+      <div class="muted small" style="margin-top:6px">تُنقل البنود والأسعار والخصومات كما هي من ${fromInv ? 'الفاتورة المبدئية' : 'العرض'} — بدون إعادة تسعير.</div></div>
+    <div class="grid g2"><button class="btn ok" id="cOk">✔ إصدار ${INV_TYPES[type].ar}</button><button class="btn o" id="cX">رجوع</button></div>`);
+  $('#cT') && ($('#cT').onclick = e => { const b = e.target.closest('[data-t]'); if (b) convertForm(src, fromInv, b.dataset.t); });
+  $('#cD').onchange = e => { if (e.target.value) $('#cDue').value = addDays(e.target.value, num(C.dueDays ?? 30)); };
+  $('#cX').onclick = () => fromInv ? invoiceDetail(fromInv.id) : quoteDetail(src.id);
+  $('#cOk').onclick = async () => {
+    const f = { date: $('#cD').value, due: $('#cDue').value, poNo: $('#cPo').value.trim(), poDate: $('#cPoD').value, vatNo: $('#cVat').value.trim(), notes: $('#cN').value.trim() };
+    if (!f.date) return toast('حدد تاريخ الفاتورة');
+    if (f.due && f.due < f.date) return toast('تاريخ الاستحقاق قبل تاريخ الفاتورة');
+    if (existing.length && !await ask(`يوجد ${INV_TYPES[type].ar} لهذا العرض (${existing.map(i => i.number).join('، ')}). إصدار فاتورة أخرى؟`, 'إصدار', true)) return convertForm(src, fromInv, type);
+    createInvoice(src, fromInv, type, f);
+  };
+}
+async function createInvoice(q, fromInv, type, f) {
+  const base = fromInv || q;
+  const t = calc(base, base.totals.vat);
+  const errs = verify(t);
+  if (errs.length) { modal(`<h2>⚠️ لم تُصدر الفاتورة</h2><div class="banner warn" style="display:block">${errs.map(esc).join('<br>')}</div><button class="btn block" id="eX">إغلاق</button>`); $('#eX').onclick = closeModal; return; }
+  const k = mkey(f.date); const ck = `inv:${type}:${k}`;
+  S.counters[ck] = (S.counters[ck] || 0) + 1;
+  const inv = {
+    id: uid(), type, number: `${INV_TYPES[type].pre()}-${k.slice(2, 4)}${k.slice(5, 7)}-${String(S.counters[ck]).padStart(3, '0')}`,
+    date: f.date, due: f.due || '', poNo: f.poNo, poDate: f.poDate, invNotes: f.notes,
+    quoteId: q.id, quoteNumber: q.number, fromId: fromInv ? fromInv.id : null, fromNumber: fromInv ? fromInv.number : null,
+    customer: { ...JSON.parse(JSON.stringify(base.customer)), vatNo: f.vatNo }, custRef: base.custRef || '', subject: base.subject || '',
+    lines: JSON.parse(JSON.stringify(base.lines)), extraDisc: base.extraDisc || 0,
+    totals: { sub: t.sub, extra: t.extra, taxable: t.taxable, vat: t.vat, vatAmt: t.vatAmt, total: t.total },
+    payment: base.payment, delivery: base.delivery, warranty: base.warranty, payments: [],
+    created: new Date().toISOString(), createdStr: nowStr(), preparedBy: S.company.preparedBy, preparedTitle: S.company.preparedTitle
+  };
+  S.invoices.push(inv);
+  if (fromInv) fromInv.convertedTo = inv.id;
+  // تحديث العرض: مقبول + رقم أمر الشراء
+  q.status = 'won'; if (f.poNo) q.poNo = f.poNo; if (f.poDate) q.poDate = f.poDate;
+  if (f.vatNo) { const c = S.customers.find(c => normName(c.name) === normName(q.customer.name) && normName(c.company) === normName(q.customer.company)); if (c) c.vatNo = f.vatNo; }
+  await save('invoices', 'counters', 'quotes', 'customers');
+  render();
+  modal(`<div style="text-align:center;padding:10px 0"><div style="font-size:46px">🧾</div><h2>تم إصدار ${INV_TYPES[type].ar}</h2>
+    <div class="num" style="font-size:20px;font-weight:800;color:var(--brand2)">${inv.number}</div>
+    <div class="muted">${esc(inv.customer.name)} · ${money(inv.totals.total)} ${esc(S.company.currency)}</div>
+    <div class="muted small" style="margin-top:6px">من ${fromInv ? 'الفاتورة المبدئية ' + fromInv.number : 'العرض ' + q.number}${inv.poNo ? ' · أمر الشراء ' + esc(inv.poNo) : ''} · تحقق الحسابات ✔ · العرض أصبح "مقبول"</div></div>
+    <div class="grid g2" style="margin-top:12px"><button class="btn g" id="iPdf">📄 تصدير PDF</button><button class="btn o" id="iOpen">فتح الفاتورة</button></div>`);
+  $('#iPdf').onclick = () => exportInvoice(inv);
+  $('#iOpen').onclick = () => invoiceDetail(inv.id);
+}
+function invoiceDetail(id) {
+  const inv = S.invoices.find(x => x.id === id); if (!inv) return;
+  const T = INV_TYPES[inv.type]; const isTax = inv.type === 'tax';
+  const rem = fromMin(remainM(inv));
+  modal(`<h2>${T.ar} <span class="num">${inv.number}</span> ${invBadge(inv)}</h2>
+    ${overdue(inv) ? `<div class="banner warn small">⏰ متأخرة — كان الاستحقاق ${fmtDate(inv.due)}</div>` : ''}
+    <div class="card"><div class="grid g2 small">
+      <div>العميل<br><b>${esc(inv.customer.name)}</b></div><div>الشركة<br><b>${esc(inv.customer.company || '-')}</b></div>
+      <div>تاريخ الفاتورة<br><b>${fmtDate(inv.date)}</b></div><div>الاستحقاق<br><b>${fmtDate(inv.due) || '-'}</b></div>
+      <div>عرض السعر<br><b class="num">${esc(inv.quoteNumber)}</b></div><div>أمر الشراء<br><b>${esc(inv.poNo || '-')}</b>${inv.poDate ? `<br><span class="muted">${fmtDate(inv.poDate)}</span>` : ''}</div>
+      <div>الإجمالي<br><b class="num">${money(inv.totals.total)} ${esc(S.company.currency)}</b></div>
+      ${isTax ? `<div>المتبقي<br><b class="num" style="color:${rem > 0 ? 'var(--bad,#b42318)' : 'var(--ok,#067647)'}">${money(rem)}</b></div>` : `<div>${inv.convertedTo ? 'الفاتورة الضريبية<br><b class="num">' + esc(S.invoices.find(x => x.id === inv.convertedTo)?.number || '-') + '</b>' : ''}</div>`}
+    </div><div class="muted small" style="margin-top:8px">صدرت في ${esc(inv.createdStr)}${inv.fromNumber ? ' · من الفاتورة المبدئية ' + esc(inv.fromNumber) : ''}</div></div>
+    ${isTax && !inv.void ? `<div class="card"><h3>💵 الدفعات <span class="n">مدفوع <span class="num">${money(fromMin(paidM(inv)))}</span></span></h3>
+      ${(inv.payments || []).length ? `<div class="list">${inv.payments.map(p => `<div class="it"><div class="m"><b class="num">${money(p.amount)}</b><span class="muted">${fmtDate(p.date)}${p.note ? ' · ' + esc(p.note) : ''}</span></div><button class="btn sm o" data-rmpay="${p.id}">حذف</button></div>`).join('')}</div>` : '<div class="muted small">لا توجد دفعات مسجلة.</div>'}
+      ${rem > 0 ? `<div class="grid g2" style="margin-top:10px"><div><label>المبلغ</label><input id="pA" inputmode="decimal" value="${rem}"></div><div><label>التاريخ</label><input type="date" id="pD" value="${todayISO()}"></div>
+      <div style="grid-column:1/-1"><label>ملاحظة (نقداً / تحويل / شيك...)</label><input id="pN" dir="auto"></div></div>
+      <button class="btn ok block" style="margin-top:8px" id="pAdd">＋ تسجيل دفعة</button>` : '<div class="banner ok small" style="margin-top:8px">✔ الفاتورة مدفوعة بالكامل</div>'}</div>` : ''}
+    <div class="grid g2">
+      <button class="btn g" id="vPdf">📄 معاينة وتصدير PDF</button>
+      <button class="btn o" id="vWa">💬 واتساب</button>
+      ${!isTax && !inv.convertedTo && !inv.void ? '<button class="btn p" id="vConv" style="grid-column:1/-1">🧾 تحويل إلى فاتورة ضريبية</button>' : ''}
+      <button class="btn o" id="vQ">📋 عرض السعر</button>
+      ${inv.void ? '' : isTax ? '<button class="btn bad" id="vVoid">⊘ إلغاء الفاتورة</button>' : '<button class="btn bad" id="vDel">🗑 حذف</button>'}
+    </div>
+    <button class="btn block" style="margin-top:10px" id="vClose">إغلاق</button>`);
+  $('#vPdf').onclick = () => exportInvoice(inv);
+  $('#vClose').onclick = closeModal;
+  $('#vQ').onclick = () => S.quotes.find(q => q.id === inv.quoteId) ? quoteDetail(inv.quoteId) : toast('العرض الأصلي محذوف');
+  $('#vWa').onclick = () => {
+    const msg = `${S.company.nameAr}\n${T.ar} رقم ${inv.number}\nالعميل: ${inv.customer.name}${inv.poNo ? `\nأمر الشراء: ${inv.poNo}` : ''}\nالإجمالي: ${money(inv.totals.total)} ${S.company.currency} (شامل الضريبة)${isTax ? `\nالمتبقي: ${money(rem)} ${S.company.currency}${inv.due ? `\nتاريخ الاستحقاق: ${fmtDate(inv.due)}` : ''}` : ''}`;
+    const ph = normDigits(inv.customer.phone).replace(/\D/g, '');
+    window.open(`https://wa.me/${ph.length === 8 ? '968' + ph : ph}?text=${encodeURIComponent(msg)}`, '_blank');
+  };
+  $('#vConv') && ($('#vConv').onclick = () => { const q = S.quotes.find(q => q.id === inv.quoteId) || { id: inv.quoteId, number: inv.quoteNumber, customer: inv.customer }; convertForm(q, inv, 'tax'); });
+  $('#pAdd') && ($('#pAdd').onclick = async () => {
+    const a = toMin($('#pA').value);
+    if (a <= 0) return toast('أدخل مبلغاً صحيحاً');
+    if (a > remainM(inv)) return toast(`المبلغ أكبر من المتبقي (${money(rem)})`);
+    (inv.payments = inv.payments || []).push({ id: uid(), amount: fromMin(a), date: $('#pD').value || todayISO(), note: $('#pN').value.trim() });
+    await save('invoices'); render(); invoiceDetail(id); toast(remainM(inv) ? 'تم تسجيل الدفعة' : 'تم السداد بالكامل ✔');
+  });
+  $('#modalBody').querySelectorAll('[data-rmpay]').forEach(b => b.onclick = async () => {
+    if (!await ask('حذف هذه الدفعة؟', 'حذف', true)) return invoiceDetail(id);
+    inv.payments = inv.payments.filter(p => p.id !== b.dataset.rmpay); await save('invoices'); render(); invoiceDetail(id);
+  });
+  $('#vVoid') && ($('#vVoid').onclick = async () => {
+    if (!await ask(`إلغاء الفاتورة ${inv.number}؟ تبقى في السجل برقمها مع علامة "ملغاة".`, 'إلغاء الفاتورة', true)) return invoiceDetail(id);
+    inv.void = true; inv.voidStr = nowStr();
+    const pf = S.invoices.find(x => x.convertedTo === inv.id); if (pf) delete pf.convertedTo;
+    await save('invoices'); render(); invoiceDetail(id);
+  });
+  $('#vDel') && ($('#vDel').onclick = async () => {
+    if (!await ask(`حذف الفاتورة المبدئية ${inv.number} نهائياً؟`, 'حذف', true)) return invoiceDetail(id);
+    S.invoices = S.invoices.filter(x => x.id !== id); await save('invoices'); render(); closeModal(); toast('تم الحذف');
+  });
+}
+function invoiceDoc(inv) {
+  const d = quoteDoc({ ...inv, number: inv.number, validity: 0, notes: '' });
+  const T = INV_TYPES[inv.type]; const isTax = inv.type === 'tax';
+  const prep = inv.preparedBy ?? S.company.preparedBy;
+  d.title = { ar: T.ar + (inv.void ? ' (ملغاة)' : ''), en: T.en + (inv.void ? ' (VOID)' : '') };
+  d.right.rows = [...d.right.rows, ...(inv.customer.vatNo ? [['الرقم الضريبي', inv.customer.vatNo]] : [])];
+  d.left = { title: 'بيانات الفاتورة  ·  Invoice Details', rows: [['رقم الفاتورة', inv.number], ['تاريخ الفاتورة', fmtDate(inv.date)], ['تاريخ الاستحقاق', fmtDate(inv.due)], ['رقم عرض السعر', inv.quoteNumber], ['رقم أمر الشراء', inv.poNo], ['تاريخ أمر الشراء', fmtDate(inv.poDate)], ['مرجع العميل', inv.custRef], ['أعدّها', prep]].filter(r => String(r[1] ?? '').trim()) };
+  if (isTax && (inv.payments || []).length) {
+    d.totals = [...d.totals, ['المدفوع  Paid', '- ' + money(fromMin(paidM(inv)))], ['المتبقي  Balance Due', money(fromMin(remainM(inv))), true]];
+  }
+  const terms = [['الدفع', inv.payment], ['التسليم', inv.delivery], ['الضمان', inv.warranty], ['ملاحظات', inv.invNotes],
+    ...(!isTax ? [['تنبيه', 'هذه فاتورة مبدئية لأغراض الدفع المسبق / التخليص، وليست فاتورة ضريبية. This is not a tax invoice.']] : [])].filter(l => String(l[1] ?? '').trim());
+  d.blocks[0] = { title: 'الشروط  ·  Terms', lines: terms };
+  d.custSig = ['استلام العميل', 'Received by Customer'];
+  d.sigName = prep; d.sigTitle = inv.preparedTitle ?? S.company.preparedTitle;
+  return d;
+}
+async function exportInvoice(inv) { await previewDoc(invoiceDoc(inv), `${inv.number} ${inv.customer.name || ''}`.trim()); }
 
 // ================= إنشاء PDF =================
 function quoteDoc(q) {
@@ -953,7 +1154,7 @@ function vSettings() {
     const f = (k, l, t = 'text', ex = '') => `<div><label>${l}</label><input data-c="${k}" type="${t}" value="${esc(C[k])}" ${ex}></div>`;
     body = `<div class="card"><h3>🏢 بيانات الشركة (تظهر تلقائياً في كل عرض)</h3><div class="grid g2">
       ${f('nameAr', 'اسم الشركة بالعربي')}${f('nameEn', 'اسم الشركة بالإنجليزي', 'text', 'dir="ltr"')}${f('crNo', 'السجل التجاري')}${f('vatNo', 'الرقم الضريبي', 'text', 'dir="ltr"')}
-      ${f('phone', 'الهاتف', 'tel')}${f('email', 'البريد', 'email', 'dir="ltr"')}${f('website', 'الموقع', 'text', 'dir="ltr"')}${f('prefix', 'بادئة رقم العرض', 'text', 'dir="ltr"')}
+      ${f('phone', 'الهاتف', 'tel')}${f('email', 'البريد', 'email', 'dir="ltr"')}${f('website', 'الموقع', 'text', 'dir="ltr"')}${f('prefix', 'بادئة رقم العرض', 'text', 'dir="ltr"')}${f('invPrefix', 'بادئة الفاتورة الضريبية', 'text', 'dir="ltr"')}${f('piPrefix', 'بادئة الفاتورة المبدئية', 'text', 'dir="ltr"')}${f('dueDays', 'مهلة سداد الفاتورة (يوم)', 'number', 'min="0"')}
       ${f('preparedBy', 'معدّ العروض (الاسم)')}${f('preparedTitle', 'المسمى الوظيفي')}</div>
       <div style="margin-top:10px"><label>العنوان</label><input data-c="address" value="${esc(C.address)}"></div>
       <div style="margin-top:10px"><label>بيانات البنك (كل سطر منفصل)</label><textarea data-c="bank" dir="auto">${esc(C.bank)}</textarea></div>
