@@ -1,6 +1,6 @@
 // يعمل التطبيق بدون إنترنت بعد أول فتح
-const CACHE = 'equip-quote-v5';
-const CORE = ['./', './index.html', './app.js', './pdfgen.js', './importer.js', './words.js', './manifest.json',
+const CACHE = 'equip-quote-v6';
+const CORE = ['./', './index.html', './app.js', './pdfgen.js', './importer.js', './words.js', './monthpdf.js', './manifest.json',
   './icons/icon-192.png', './icons/icon-512.png', './lib/pdf.min.mjs', './lib/pdf.worker.min.mjs',
   './lib/wasm/openjpeg.wasm', './lib/wasm/jbig2.wasm', './lib/wasm/qcms_bg.wasm', './lib/wasm/openjpeg_nowasm_fallback.js', './lib/wasm/jbig2_nowasm_fallback.js'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(CORE)).then(() => self.skipWaiting())); });

@@ -59,14 +59,15 @@ const DEF_VARS = {
 };
 const DAY_FIELDS = [['usd', 'الدولار'], ['eur', 'اليورو'], ['aed', 'الدرهم'], ['margin', 'الهامش %'], ['vat', 'الضريبة %']];
 const STATUSES = { new: ['جديد', 'b-new'], sent: ['تم الإرسال', 'b-sent'], won: ['مقبول', 'b-ok'], lost: ['مرفوض', 'b-no'] };
-const KEYS = ['company', 'months', 'days', 'items', 'quotes', 'counters', 'draft', 'imports', 'customers', 'invoices'];
-const fresh = () => ({ company: { ...DEF_COMPANY }, months: {}, days: {}, items: [], quotes: [], counters: {}, draft: null, imports: [], customers: [], invoices: [] });
+const KEYS = ['company', 'months', 'days', 'items', 'quotes', 'counters', 'draft', 'imports', 'customers', 'invoices', 'monthly'];
+const fresh = () => ({ company: { ...DEF_COMPANY }, months: {}, days: {}, items: [], quotes: [], counters: {}, draft: null, imports: [], customers: [], invoices: [], monthly: null });
 let S = fresh();
-const UI = { view: 'home', arcKind: 'quotes', arcMonth: 'all', arcQ: '', arcSt: 'all', itemQ: '', custQ: '', setTab: 'company', monthEdit: null, imp: null, impTab: 'review' };
+const UI = { view: 'monthly', mMonth: null, arcKind: 'quotes', arcMonth: 'all', arcQ: '', arcSt: 'all', itemQ: '', custQ: '', setTab: 'company', monthEdit: null, imp: null, impTab: 'review' };
 
 async function load() {
   for (const k of KEYS) { const v = await DB.get('kv', k); if (v !== undefined && v !== null) S[k] = v; }
   S.company = { ...DEF_COMPANY, ...S.company };
+  const DM = defMonthly(); S.monthly = S.monthly ? { ...DM, ...S.monthly, co: { ...DM.co, ...S.monthly.co }, client: { ...DM.client, ...S.monthly.client }, ts: { ...DM.ts, ...S.monthly.ts } } : DM;
   for (const k of ['days', 'customers', 'imports', 'items', 'quotes', 'invoices']) if (!S[k]) S[k] = Array.isArray(fresh()[k]) ? [] : {};
 }
 function save(...keys) { return Promise.all(keys.map(k => DB.put('kv', k, S[k]))).catch(e => toast('تعذر الحفظ: ' + e.message)); }
@@ -189,10 +190,10 @@ function render() {
   const v = effVars();
   $('#hdMonth').textContent = monthLabel(mkey());
   $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.go === UI.view || (UI.view === 'impdoc' && b.dataset.go === 'import')));
-  const V = { home: vHome, new: vNew, archive: vArchive, import: vImport, impdoc: vImpDoc, settings: vSettings }[UI.view] || vHome;
+  const V = { monthly: vMonthly, home: vHome, new: vNew, archive: vArchive, import: vImport, impdoc: vImpDoc, settings: vSettings }[UI.view] || vHome;
   const view = $('#view'); view.oninput = view.onclick = view.onchange = null;
   view.innerHTML = V();
-  ({ new: bindNew, archive: bindArchive, import: bindImport, impdoc: bindImpDoc, settings: bindSettings, home: bindHome }[UI.view] || (() => { }))();
+  ({ monthly: bindMonthly, new: bindNew, archive: bindArchive, import: bindImport, impdoc: bindImpDoc, settings: bindSettings, home: bindHome }[UI.view] || (() => { }))();
 }
 
 // ================= الرئيسية =================
@@ -1406,6 +1407,170 @@ function itemForm(it, after) {
     closeModal(); after && after(); toast('تم الحفظ');
   };
   if (!isNew) $('#fDel').onclick = async () => { if (await ask('حذف ' + it.name + '؟', 'حذف', true)) { S.items = S.items.filter(x => x.id !== it.id); save('items'); after && after(); } };
+}
+
+// ================= فاتورة الشهر (تأجير المعدة الشهري) =================
+// بيانات العقد كما في مستندات الشركة: الفاتورة + التايم شيت + أمر الشراء — تُعدَّل من "بيانات العقد"
+function defMonthly() {
+  return {
+    co: { nameAr: 'ربـوع حبـروت للمشاريـع', nameEn: 'RABOA HABROUT ENTERPRISES', cr: '1496130', tel: '99433526', gsm: '+968 99433526', pobox: '20', pc: '618', email: 'adam793w@gmail.com', beneficiary: 'RUBUA HABROUT', account: '', bankName: 'BANK MUSCAT', branch: 'ADAM', stamp: '', logo: '' },
+    client: { name: 'Sohool Al Habiba Trading', pobox: '1985', pc: '133', cr: '1042317', tel: '93333618', country: 'Sultanate of Oman' },
+    po: 'SAH/HIRE/RHP/2604', item: 'SUPPLY OF JCB 4CX - WITH OPERATOR', reg: '651 YS', uom: 'Hours', rate: 4.3, vat: 0, vatShow: 5,
+    ts: { header: 'SOHOOL   سـهـول', name: '651 YS JCB', designation: 'HIRE JCB', site: 'QLM', company: 'HIRED', sup: '', job: '', civil: '', preparedBy: '', in: '6.30AM', out: '5.30PM', lunch: '1hour', friOut: '11.30AM', friLunch: '-', normal: 10, friday: 5, offDay: 5 },
+    tsMode: 'auto', lastInv: 'RHE 47/48/2026',
+    months: { '2026-10': { invNo: 'RHE 47/48/2026', invDate: '2026-10-31', over: {}, issued: true, hours: 285, amount: 1225.5, note: 'من ملف الشركة' } },
+  };
+}
+const MP = () => import('./monthpdf.js');
+const prevMonth = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
+const lastDay = mk => { const [y, m] = mk.split('-').map(Number); return `${mk}-${pad(new Date(y, m, 0).getDate())}`; };
+function monthRec(mk) {
+  const c = S.monthly;
+  if (!c.months[mk]) c.months[mk] = { invNo: c.lastInv || '', invDate: lastDay(mk), over: {}, issued: false, fresh: true };
+  return c.months[mk];
+}
+let MPmod = null;
+function vMonthly() {
+  const c = S.monthly; const mk = UI.mMonth || (UI.mMonth = prevMonth()); const m = monthRec(mk);
+  if (!MPmod) { MP().then(x => { MPmod = x; render(); }); return '<div style="text-align:center;padding:40px"><span class="spin"></span></div>'; }
+  const T = MPmod.totals(mk, c, m.over); const first = MPmod.weekday(mk, 1);
+  const hist = Object.entries(c.months).filter(([, r]) => r.issued).sort((a, b) => b[0].localeCompare(a[0]));
+  const st = { P: '', A: 'غ', H: 'ع', SL: 'م', AL: 'إ', B: 'عطل' };
+  const sameInv = m.fresh && m.invNo === c.lastInv && hist.some(([k]) => k !== mk);
+  return `
+  <div class="mhero"><div class="sp"><div class="muted small">فاتورة الشهر · <span dir="ltr">${esc(c.ts.name || c.reg)}</span></div><b style="font-size:18px">${esc(c.client.name)}</b></div>
+    <input type="month" id="mM" value="${mk}" style="width:auto;font-weight:800"></div>
+  ${m.issued ? `<div class="banner ok small">✔ صدر ملف ${MPmod.monthName(mk)} ${mk.slice(0, 4)} — تقدر تعدّل وتصدره من جديد</div>` : ''}
+  <div class="stats">
+    <div class="stat"><span>الساعات</span><b class="num">${T.hours}</b></div>
+    <div class="stat"><span>المبلغ (ر.ع)</span><b class="num">${MPmod.omr(T.total)}</b></div>
+    <div class="stat"><span>أيام العمل</span><b class="num">${T.present}</b></div>
+  </div>
+  <div class="card" style="margin-top:12px"><div class="grid g2">
+    <div><label>رقم الفاتورة ${sameInv ? '<span class="badc">— غيّره</span>' : ''}</label><input id="mInv" dir="ltr" value="${esc(m.invNo)}" style="${sameInv ? 'border-color:#e8a33d;background:#fff8e8' : ''}"></div>
+    <div><label>تاريخ الفاتورة</label><input type="date" id="mDate" value="${esc(m.invDate)}"></div></div>
+    <div class="muted small" style="margin-top:8px"><span class="num">${T.hours}</span> ساعة × <span class="num">${MPmod.omr(c.rate)}</span> = <b class="num">${MPmod.omr(T.sub)}</b> ر.ع ${Number(c.vat) ? `+ ضريبة ${c.vat}%` : '· بدون ضريبة'}</div></div>
+  <div class="card"><h3>🗓️ أيام ${MPmod.monthName(mk)} <span class="n">اضغط على أي يوم لتغييره</span></h3>
+    <div class="cal">${['أحد', 'إثنين', 'ثلاثاء', 'أربعاء', 'خميس', 'جمعة', 'سبت'].map(d => `<div class="cw">${d}</div>`).join('')}
+    ${'<div></div>'.repeat(first)}${T.days.map(d => `<button class="cd ${d.st !== 'P' ? 'off' : d.fri ? 'fri' : ''} ${m.over[d.d] ? 'ch' : ''}" data-day="${d.d}"><b>${d.d}</b><span>${d.st === 'P' ? d.h + 'س' : st[d.st] || d.st}</span></button>`).join('')}</div>
+    <div class="row small muted" style="margin-top:8px;flex-wrap:wrap;gap:10px"><span>عادي ${c.ts.normal} ساعات</span><span>· الجمعة ${c.ts.friday}</span><span class="sp"></span>${Object.keys(m.over).length ? '<button class="btn sm o" data-act="mreset">↺ رجوع للافتراضي</button>' : ''}</div></div>
+  <div class="card"><h3>📎 مرفقات الملف</h3>
+    <div class="list">
+      <div class="it"><div class="m"><b>التايم شيت</b><span class="muted">${m.tsFile ? 'النسخة الموقّعة المرفقة (' + m.tsFile + ')' : 'يُنشأ تلقائياً من الأيام أعلاه'}</span></div>
+        <div class="row">${m.tsFile ? '<button class="btn sm o" data-act="mtsrm">إلغاء</button>' : ''}<label class="btn sm o" style="margin:0">${m.tsFile ? 'تغيير' : 'إرفاق الموقّع'}<input type="file" id="mTs" accept="image/*,application/pdf,.pdf" multiple class="hidden"></label></div></div>
+      <div class="it"><div class="m"><b>أمر الشراء ${esc(c.po)}</b><span class="muted">${c.poFile ? 'مرفق (' + c.poFile + ') — يُضاف كل شهر تلقائياً' : 'ارفعه مرة وحدة فقط'}</span></div>
+        <label class="btn sm ${c.poFile ? 'o' : 'g'}" style="margin:0">${c.poFile ? 'تغيير' : 'رفع'}<input type="file" id="mPo" accept="image/*,application/pdf,.pdf" multiple class="hidden"></label></div>
+    </div></div>
+  <button class="btn g block" data-act="missue" style="padding:16px;font-size:17px">📄 إصدار ملف الشهر</button>
+  <div class="muted small" style="text-align:center;margin:6px 0 14px">فاتورة + تايم شيت ${c.poFile ? '+ أمر الشراء' : ''} في ملف PDF واحد</div>
+  ${hist.length ? `<div class="card"><h3>🧾 الأشهر السابقة</h3><div class="list">${hist.map(([k, r]) => `<div class="it" data-mon="${k}"><div class="m"><b>${MPmod.monthName(k)} ${k.slice(0, 4)}</b><span class="muted num">${esc(r.invNo)} · ${r.hours} ساعة</span></div><b class="num">${MPmod.omr(r.amount)}</b></div>`).join('')}</div></div>` : ''}
+  <details class="card"><summary style="cursor:pointer;font-weight:800">⚙️ بيانات العقد والشركة <span class="muted small">(تُعبّأ مرة وحدة)</span></summary>${monthlySettings()}</details>
+  ${credit()}`;
+}
+function monthlySettings() {
+  const c = S.monthly;
+  const f = (path, l, ex = '') => { const v = path.split('.').reduce((a, k) => a?.[k], c); return `<div><label>${l}</label><input data-mp="${path}" value="${esc(v ?? '')}" ${ex}></div>`; };
+  return `<div style="margin-top:10px">
+    <h4>العقد</h4><div class="grid g2">${f('po', 'رقم أمر الشراء (PO)', 'dir="ltr"')}${f('rate', 'السعر للساعة (ر.ع)', 'inputmode="decimal" dir="ltr"')}
+      <div style="grid-column:1/-1">${f('item', 'وصف البند', 'dir="ltr"')}</div>${f('reg', 'رقم اللوحة / المعدة', 'dir="ltr"')}${f('uom', 'الوحدة', 'dir="ltr"')}
+      ${f('vat', 'الضريبة % (0 = بدون)', 'inputmode="decimal"')}${f('ts.normal', 'ساعات اليوم العادي', 'inputmode="decimal"')}${f('ts.friday', 'ساعات الجمعة', 'inputmode="decimal"')}</div>
+    <h4>العميل</h4><div class="grid g2">${f('client.name', 'الاسم', 'dir="ltr"')}${f('client.cr', 'السجل التجاري', 'dir="ltr"')}${f('client.pobox', 'ص.ب', 'dir="ltr"')}${f('client.pc', 'الرمز البريدي', 'dir="ltr"')}${f('client.tel', 'الهاتف', 'dir="ltr"')}${f('client.country', 'الدولة', 'dir="ltr"')}</div>
+    <h4>شركتك (ترويسة الفاتورة)</h4><div class="grid g2">${f('co.nameAr', 'الاسم بالعربي')}${f('co.nameEn', 'الاسم بالإنجليزي', 'dir="ltr"')}${f('co.cr', 'السجل التجاري', 'dir="ltr"')}${f('co.tel', 'الهاتف', 'dir="ltr"')}${f('co.gsm', 'النقال', 'dir="ltr"')}${f('co.email', 'البريد', 'dir="ltr"')}${f('co.pobox', 'ص.ب', 'dir="ltr"')}${f('co.pc', 'الرمز البريدي', 'dir="ltr"')}</div>
+    <h4>البنك</h4><div class="grid g2">${f('co.beneficiary', 'اسم المستفيد', 'dir="ltr"')}${f('co.account', 'رقم الحساب', 'dir="ltr" inputmode="numeric"')}${f('co.bankName', 'البنك', 'dir="ltr"')}${f('co.branch', 'الفرع', 'dir="ltr"')}</div>
+    <h4>التايم شيت</h4><div class="grid g2">${f('ts.header', 'رأس الصفحة')}${f('ts.name', 'NAME', 'dir="ltr"')}${f('ts.designation', 'DESIGNATION', 'dir="ltr"')}${f('ts.site', 'WORK SITE', 'dir="ltr"')}${f('ts.company', 'COMPANY NAME', 'dir="ltr"')}${f('ts.sup', 'SUP/PTW NAME', 'dir="ltr"')}${f('ts.in', 'وقت الدخول', 'dir="ltr"')}${f('ts.out', 'وقت الخروج', 'dir="ltr"')}${f('ts.friOut', 'خروج يوم الجمعة', 'dir="ltr"')}${f('ts.lunch', 'استراحة الغداء', 'dir="ltr"')}${f('ts.preparedBy', 'PREPARED BY', 'dir="ltr"')}</div>
+    <h4>الختم والشعار</h4><div class="grid g2">
+      <div><label>الختم مع التوقيع</label><div class="row">${c.co.stamp ? `<img src="${c.co.stamp}" style="height:44px;border-radius:6px;background:#fff">` : ''}<label class="btn sm o" style="margin:0">رفع<input type="file" accept="image/*" data-mimg="stamp" class="hidden"></label>${c.co.stamp ? '<button class="btn sm bad" data-mrm="stamp">حذف</button>' : ''}</div></div>
+      <div><label>الشعار (اختياري)</label><div class="row">${c.co.logo ? `<img src="${c.co.logo}" style="height:44px;border-radius:6px;background:#fff">` : ''}<label class="btn sm o" style="margin:0">رفع<input type="file" accept="image/*" data-mimg="logo" class="hidden"></label>${c.co.logo ? '<button class="btn sm bad" data-mrm="logo">حذف</button>' : ''}</div></div></div>
+  </div>`;
+}
+async function filesToPages(files) { // صور أو PDF → صفحات A4
+  const mp = await MP(), imp = await IMP(); const out = [];
+  for (const f of files) {
+    if (/pdf/i.test(f.type) || /\.pdf$/i.test(f.name || '')) { const pdf = await imp.openPdf(await f.arrayBuffer()); for (const c of await imp.pdfToCanvases(pdf, 1600)) out.push(mp.pageFromImage(c)); }
+    else out.push(mp.pageFromImage(await imp.loadImage(await fileToDataURL(f))));
+  }
+  return out;
+}
+async function issueMonth() {
+  const c = S.monthly, mk = UI.mMonth, m = monthRec(mk);
+  if (!String(m.invNo).trim()) return toast('اكتب رقم الفاتورة');
+  const other = Object.entries(c.months).find(([k, r]) => k !== mk && r.issued && r.invNo === m.invNo);
+  if (other && !await ask(`رقم الفاتورة ${m.invNo} مستخدم في ${other[0]}. تكمل بنفس الرقم؟`, 'أكمل', true)) return;
+  progress('جاري تجهيز ملف الشهر');
+  try {
+    const mp = await MP(); const T = mp.totals(mk, c, m.over);
+    const pages = [await mp.renderInvoice(c, m, mk)];
+    const ts = m.tsFile && await DB.get('files', 'm-ts-' + mk);
+    if (ts?.blobs?.length) pages.push(...await filesToPages(ts.blobs)); else pages.push(mp.renderTimesheet(c, m, mk));
+    const po = c.poFile && await DB.get('files', 'm-po');
+    if (po?.blobs?.length) pages.push(...await filesToPages(po.blobs));
+    Object.assign(m, { issued: true, fresh: false, hours: T.hours, amount: T.total, at: nowStr() }); c.lastInv = m.invNo;
+    await save('monthly');
+    const name = `Invoice ${mp.monthName(mk)} ${mk.slice(0, 4)} ${m.invNo}`.replace(/\//g, '-');
+    const blob = await canvasesToPdf(pages, name); const imgs = pages.map(p => p.toDataURL('image/jpeg', 0.8));
+    unlock(); render();
+    modal(`<h2>📄 ملف ${mp.monthName(mk)} جاهز</h2><div class="muted small" style="margin-bottom:8px">${pages.length} صفحات · ${T.hours} ساعة · <b class="num">${mp.omr(T.total)}</b> ر.ع</div>
+      <div class="grid g2" style="margin-bottom:12px"><button class="btn g" id="pDl">⤓ حفظ PDF</button><button class="btn o" id="pWa">💬 رسالة واتساب</button></div>
+      <div class="pdfpages">${imgs.map(s => `<img src="${s}" alt="">`).join('')}</div><button class="btn block" id="pX">إغلاق</button>`);
+    $('#pDl').onclick = () => { download(blob, name.replace(/[^\p{L}\p{N} ._-]/gu, '') + '.pdf'); toast('تم الحفظ'); };
+    $('#pWa').onclick = () => openLink(`https://wa.me/?text=${encodeURIComponent(`${c.client.name}\nInvoice ${m.invNo} — ${mp.monthName(mk)} ${mk.slice(0, 4)}\nPO: ${c.po}\n${c.item} (${c.reg})\nTotal hours: ${T.hours}\nAmount: OMR ${mp.omr(T.total)}`)}`);
+    $('#pX').onclick = closeModal;
+  } catch (e) { console.error(e); unlock(); modal(`<h2>تعذر تجهيز الملف</h2><div class="banner bad">${esc(e.message || e)}</div><button class="btn block" id="eX">إغلاق</button>`); $('#eX').onclick = closeModal; }
+}
+function dayEdit(d) {
+  const c = S.monthly, mk = UI.mMonth, m = monthRec(mk); const cur = MPmod.monthDays(mk, c, m.over)[d - 1];
+  const opts = [['P', 'حاضر'], ['A', 'غياب'], ['H', 'عطلة'], ['B', 'عطل المعدة'], ['SL', 'إجازة مرضية'], ['AL', 'إجازة سنوية']];
+  modal(`<h2>يوم ${d} ${MPmod.monthName(mk)} ${cur.fri ? '<span class="badge b-new">جمعة</span>' : ''}</h2>
+    <label>الحالة</label><div class="seg" id="dS" style="flex-wrap:wrap">${opts.map(([k, l]) => `<button data-s="${k}" class="${cur.st === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <label>عدد الساعات</label><div class="row" id="dQ" style="gap:6px;flex-wrap:wrap">${[c.ts.normal, c.ts.friday, 8, 6, 4].filter((v, i, a) => a.indexOf(v) === i).map(h => `<button class="btn sm ${+cur.h === +h ? 'p' : 'o'}" data-h="${h}">${h}</button>`).join('')}<input id="dH" inputmode="decimal" value="${cur.h}" style="width:90px"></div>
+    <div class="grid g2" style="margin-top:10px"><div><label>دخول</label><input id="dIn" dir="ltr" value="${esc(cur.in)}"></div><div><label>خروج</label><input id="dOut" dir="ltr" value="${esc(cur.out)}"></div></div>
+    <label>ملاحظة</label><input id="dR" value="${esc(cur.remark)}" dir="auto">
+    <div class="grid g2" style="margin-top:12px"><button class="btn ok" id="dOk">حفظ</button><button class="btn o" id="dDef">الافتراضي</button></div>`);
+  let stv = cur.st;
+  $('#dS').onclick = e => { const b = e.target.closest('[data-s]'); if (!b) return; stv = b.dataset.s; $$('#dS button').forEach(x => x.classList.toggle('on', x === b)); if (stv !== 'P') $('#dH').value = 0; else if (!num($('#dH').value)) $('#dH').value = cur.fri ? c.ts.friday : c.ts.normal; };
+  $('#dQ').onclick = e => { const b = e.target.closest('[data-h]'); if (b) { $('#dH').value = b.dataset.h; $$('#dQ [data-h]').forEach(x => x.className = 'btn sm ' + (x === b ? 'p' : 'o')); } };
+  $('#dDef').onclick = () => { delete m.over[d]; save('monthly'); closeModal(); render(); };
+  $('#dOk').onclick = () => {
+    const h = num($('#dH').value); if (h < 0 || h > 24) return toast('الساعات بين 0 و 24');
+    const o = { st: stv, h: stv === 'P' ? h : 0, in: $('#dIn').value, out: $('#dOut').value, remark: $('#dR').value };
+    const def = MPmod.monthDays(mk, c, {})[d - 1];
+    if (o.st === def.st && o.h === def.h && o.in === def.in && o.out === def.out && o.remark === def.remark) delete m.over[d]; else m.over[d] = o;
+    save('monthly'); closeModal(); render();
+  };
+}
+function bindMonthly() {
+  const c = S.monthly; const view = $('#view'); if (!MPmod) return;
+  const mk = UI.mMonth, m = monthRec(mk);
+  $('#mM').onchange = e => { if (e.target.value) { UI.mMonth = e.target.value; render(); } };
+  $('#mInv').oninput = e => { m.invNo = e.target.value.trim(); m.fresh = false; saveSoon(); };
+  $('#mDate').onchange = e => { m.invDate = e.target.value; save('monthly'); };
+  const saveSoon = () => { clearTimeout(view._ms); view._ms = setTimeout(() => save('monthly'), 400); };
+  view.oninput = e => {
+    const el = e.target; if (!el.dataset.mp) return;
+    const ks = el.dataset.mp.split('.'); const last = ks.pop(); const o = ks.reduce((a, k) => a[k], c);
+    o[last] = ['rate', 'vat', 'normal', 'friday'].includes(last) ? num(el.value) : el.value; saveSoon();
+  };
+  view.onchange = async e => {
+    const el = e.target;
+    if (el.dataset.mp) render();
+    if (el.dataset.mimg && el.files[0]) { c.co[el.dataset.mimg] = await readImage(el.files[0], 600); save('monthly'); render(); }
+    if ((el.id === 'mPo' || el.id === 'mTs') && el.files.length) {
+      const fs = [...el.files]; el.value = '';
+      const label = fs.length === 1 ? (/pdf/i.test(fs[0].type) ? 'PDF' : 'صورة') : fs.length + ' ملفات';
+      if (el.id === 'mPo') { await DB.put('files', 'm-po', { blobs: fs }); c.poFile = label; toast('تم حفظ أمر الشراء — يُضاف كل شهر'); }
+      else { await DB.put('files', 'm-ts-' + mk, { blobs: fs }); m.tsFile = label; toast('سيُستخدم التايم شيت الموقّع في ملف هذا الشهر'); }
+      save('monthly'); render();
+    }
+  };
+  view.onclick = async e => {
+    const day = e.target.closest('[data-day]'); if (day) return dayEdit(+day.dataset.day);
+    const mon = e.target.closest('[data-mon]'); if (mon) { UI.mMonth = mon.dataset.mon; render(); window.scrollTo(0, 0); return; }
+    const rm = e.target.closest('[data-mrm]'); if (rm) { c.co[rm.dataset.mrm] = ''; save('monthly'); render(); return; }
+    const a = e.target.closest('[data-act]')?.dataset.act;
+    if (a === 'missue') issueMonth();
+    if (a === 'mreset' && await ask('إرجاع كل الأيام للافتراضي؟', 'إرجاع')) { m.over = {}; save('monthly'); render(); }
+    if (a === 'mtsrm') { await DB.del('files', 'm-ts-' + mk); delete m.tsFile; save('monthly'); render(); }
+  };
 }
 
 // ================= التشغيل =================

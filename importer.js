@@ -1,13 +1,23 @@
 // القارئ: ملفات PDF، الصور (مطبوعة وممسوحة وخط يد)، مستندات Word/نصية — استخراج وتنظيم ومراجعة العمليات
 let pdfjs = null;
 const BASE = new URL('./lib/', import.meta.url).href;
+// داخل Claude تُحمَّل مكتبة PDF من CDN (لا تُرفع ملفاتها مع التطبيق هناك)
+const IN_CLAUDE = !!window.claude;
+const CDN = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.2.108/build/';
 async function lib() {
-  if (!pdfjs) { pdfjs = await import('./lib/pdf.min.mjs'); pdfjs.GlobalWorkerOptions.workerSrc = BASE + 'pdf.worker.min.mjs'; }
+  if (!pdfjs) {
+    if (IN_CLAUDE) {
+      pdfjs = await import(CDN + 'pdf.min.mjs');
+      pdfjs.GlobalWorkerOptions.workerSrc = CDN + 'pdf.worker.min.mjs';
+      try { pdfjs.GlobalWorkerOptions.workerPort = new Worker(URL.createObjectURL(new Blob([`import '${CDN}pdf.worker.min.mjs';`], { type: 'text/javascript' })), { type: 'module' }); } catch { }
+    } else { pdfjs = await import('./lib/pdf.min.mjs'); pdfjs.GlobalWorkerOptions.workerSrc = BASE + 'pdf.worker.min.mjs'; }
+  }
   return pdfjs;
 }
 export async function openPdf(buf) {
   const p = await lib();
   // wasmUrl ضروري لفك صور الملفات الممسوحة (JBIG2 / JPEG2000 / CCITT) — بدونه تظهر الصفحات بيضاء
+  if (IN_CLAUDE) return p.getDocument({ data: new Uint8Array(buf), useSystemFonts: true, isEvalSupported: false, enableXfa: false }).promise;
   return p.getDocument({ data: new Uint8Array(buf), standardFontDataUrl: BASE + 'standard_fonts/', wasmUrl: BASE + 'wasm/', iccUrl: BASE + 'iccs/', cMapUrl: BASE + 'cmaps/', cMapPacked: true, isEvalSupported: false, enableXfa: false }).promise;
 }
 export async function renderPages(pdf, container, scale = 1) {
